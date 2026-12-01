@@ -1,0 +1,562 @@
+"""Comprehensive unit & integration tests for Vendor Reconciliation Studio."""
+
+from __future__ import annotations
+
+import io
+import sys
+import unittest
+from pathlib import Path
+
+import openpyxl
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from backend.app import app
+from backend.exporter import export_reconciliation_excel
+from backend.parsers import (
+    combine_our_books,
+    parse_dynamic_file,
+    parse_sap_file,
+    parse_vendor_file,
+)
+from backend.reco_sheet import build_reco_statement
+from backend.reconciler import reconcile_ledgers
+
+
+def _to_xlsx_bytes(sheets: dict[str, list[list[object]]]) -> bytes:
+    wb = openpyxl.Workbook()
+    first = True
+    for name, rows in sheets.items():
+        ws = wb.active if first else wb.create_sheet(name)
+        ws.title = name
+        first = False
+        for r in rows:
+            ws.append(r)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+class TestVendorRecoFormats(unittest.TestCase):
+    def setUp(self) -> None:
+        self.sap_rows = [
+            ["Document Type", "Document Number", "Invoice Reference", "Posting Date", "Reference", "Document Date", "Amount in Local Currency", "Withholding Tax Amt", "Clearing Document", "Text", "For IT"],
+            ["UK", "97000530", "97000530", "31-Aug-25", "INV/001", "7/23/2025", "-100,000.00", "0", "", "Vendor Balance Upload", "Not consider"],
+            ["RE", "35000100", "35000100", "15-Oct-25", "INV/002", "10/1/2025", "-196,000.00", "-4,000.00", "30000100", "Oct invoice", "Invoice"],
+            ["KZ", "30000100", "35000100", "20-Oct-25", "UTR-100", "10/20/2025", "296,000.00", "0", "30000100", "Payment for 001 & 002", "Payment"],
+            ["RE", "35000101", "35000101", "10-Nov-25", "INV/003", "11/5/2025", "-49,000.00", "-1,000.00", "", "Nov invoice", "Invoice"],
+            ["KZ", "30000200", "35000101", "05-Apr-26", "UTR-200", "4/5/2026", "49,000.00", "0", "", "Next FY payment", "Payment"],
+            ["", "", "", "", "", "", "-100,000.00", "", "", "", ""],  # SAP footer scratch row
+        ]
+        self.dyn_rows = [
+            ["Posting Date", "Document Date", "Document Type", "Document No.", "External Document No.", "Vendor Name", "Description", "Amount", "tds"],
+            ["8/31/2025", "7/23/2025", "Invoice", "PPI-001", "INV/001", "ACME LTD", "July invoice", "-100,000.00", "2000"],
+        ]
+        self.sap_xlsx = _to_xlsx_bytes({"SAP_Data": self.sap_rows})
+        self.dyn_xlsx = _to_xlsx_bytes({"Dynamics": self.dyn_rows})
+
+    def test_generic_5col_vendor_excel_multisheet(self) -> None:
+        # Vendor sends an arbitrary Excel workbook with junk cover sheet + letterhead rows + Bill Amt / Paid Amt
+        vendor_xlsx = _to_xlsx_bytes(
+            {
+                "Cover": [["Statement of Account"], ["Prepared for Audit"]],
+                "Ledger_25_26": [
+                    ["ACME SERVICES PVT LTD"],
+                    ["Period: 01-Apr-2025 to 31-Mar-2026"],
+                    [""],
+                    ["Bill Date", "Bill No", "Narration", "Bill Amount", "Receipt", "TDS"],
+                    ["23/07/2025", "INV/001", "Consultancy", 100000, 0, 2000],
+                    ["01/10/2025", "INV/002", "Retainer", 196000, 0, 4000],
+                    ["21/10/2025", "RCT-100", "NEFT Received", 0, 296000, 0],
+                    ["05/11/2025", "INV/003", "Missing in Our? No, matched!", 49000, 0, 1000],
+                ],
+            }
+        )
+
+        sap = parse_sap_file(self.sap_xlsx, "sap.xlsx")
+        dyn = parse_dynamic_file(self.dyn_xlsx, "dyn.xlsx")
+        comb = combine_our_books(sap, dyn)
+        self.assertEqual(comb["summary"]["sap_excluded_count"], 1)
+        self.assertEqual(comb["summary"]["combined_count"], 5)
+        self.assertEqual(comb["summary"]["combined_total"], 0.0)
+
+        inv_refs = {e["ext_ref_key"] for e in comb["entries"] if e["category"] == "Invoice"}
+        ven = parse_vendor_file(vendor_xlsx, "vendor.xlsx", our_invoice_ref_keys=inv_refs)
+        self.assertEqual(ven["selected_sheet"], "Ledger_25_26")
+        self.assertEqual(ven["summary"]["count"], 4)
+
+        reco = reconcile_ledgers(comb, ven)
+        self.assertEqual(reco["summary"]["unexplained_variance"], 0.0)
+        self.assertEqual(reco["summary"]["our_post_period_total"], 49000.0)
+        self.assertEqual(reco["summary"]["our_asof_total"], -49000.0)
+        self.assertEqual(reco["summary"]["vendor_closing_our_sign"], -49000.0)
+
+        reco_sheet = build_reco_statement(comb, ven)
+        self.assertEqual(reco_sheet["variance_check"], 0.0)
+
+        # Verify Excel export builds valid workbook with Reco as Sheet 1 + 5 audit sheets
+        xlsx_bytes = export_reconciliation_excel(comb, ven, reco, reco_sheet=reco_sheet)
+        wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
+        self.assertEqual(
+            wb.sheetnames,
+            [
+                "Reco",
+                "Summary & Bridge",
+                "Match Audit Groups",
+                "Combined Our Books",
+                "Excluded Duplicates",
+                "Parsed Vendor Ledger",
+            ],
+        )
+
+    def test_single_amount_with_drcr_and_opening_balance(self) -> None:
+        vendor_csv = "\n".join(
+            [
+                "ACME SERVICES,,",
+                "01-Apr-2025 to 31-Mar-2026,,",
+                "Date,Particulars,Ref No,Amount,Dr/Cr",
+                ",Opening Balance,,50000.00,Dr",
+                "23-Jul-25,Sales INV/001,INV/001,100000.00,Dr",
+                "01-Oct-25,Sales INV/002,INV/002,196000.00,Dr",
+                "20-Oct-25,Bank Receipt,UTR-100,296000.00,Cr",
+                "05-Nov-25,Sales INV/003,INV/003,49000.00,Dr",
+                ",Closing Balance,,99000.00,Dr",
+            ]
+        ).encode("utf-8")
+
+        sap = parse_sap_file(self.sap_xlsx, "sap.xlsx")
+        dyn = parse_dynamic_file(self.dyn_xlsx, "dyn.xlsx")
+        comb = combine_our_books(sap, dyn)
+        inv_refs = {e["ext_ref_key"] for e in comb["entries"] if e["category"] == "Invoice"}
+        ven = parse_vendor_file(vendor_csv, "vendor.csv", our_invoice_ref_keys=inv_refs)
+
+        self.assertEqual(ven["summary"]["opening_balance"], -50000.0)
+        self.assertTrue(ven["summary"]["balance_check_ok"])
+        self.assertEqual(ven["summary"]["balance_check_diff"], 0.0)
+
+        reco = reconcile_ledgers(comb, ven)
+        self.assertEqual(reco["summary"]["unexplained_variance"], 0.0)
+        self.assertEqual(reco["summary"]["vendor_closing_our_sign"], -99000.0)
+
+    def test_html_xls_and_reversed_sign_perspective(self) -> None:
+        html_xls = (
+            "<html><body><table>"
+            "<tr><th colspan='5'>Vendor AP-Mirror Statement 01-Apr-25 to 31-Mar-26</th></tr>"
+            "<tr><th>Date</th><th>Ref</th><th>Type</th><th>Debit</th><th>Credit</th></tr>"
+            "<tr><td>23-07-2025</td><td>INV/001</td><td>Invoice</td><td>0</td><td>100000</td></tr>"
+            "<tr><td>01-10-2025</td><td>INV/002</td><td>Invoice</td><td>0</td><td>196000</td></tr>"
+            "<tr><td>20-10-2025</td><td>UTR-100</td><td>Payment</td><td>296000</td><td>0</td></tr>"
+            "<tr><td>05-11-2025</td><td>INV/003</td><td>Invoice</td><td>0</td><td>49000</td></tr>"
+            "</table></body></html>"
+        ).encode("utf-8")
+
+        sap = parse_sap_file(self.sap_xlsx, "sap.xlsx")
+        dyn = parse_dynamic_file(self.dyn_xlsx, "dyn.xlsx")
+        comb = combine_our_books(sap, dyn)
+        inv_refs = {e["ext_ref_key"] for e in comb["entries"] if e["category"] == "Invoice"}
+        ven = parse_vendor_file(html_xls, "vendor_export.xls", our_invoice_ref_keys=inv_refs)
+
+        self.assertEqual(ven["format"], "html-xls")
+        self.assertEqual(ven["sign_mode"], "our_ap")
+        reco = reconcile_ledgers(comb, ven)
+        self.assertEqual(reco["summary"]["unexplained_variance"], 0.0)
+        self.assertEqual(reco["summary"]["match_rate_pct"], 100.0)
+
+    def test_fastapi_endpoints(self) -> None:
+        client = TestClient(app)
+        h = client.get("/api/health")
+        self.assertEqual(h.status_code, 200)
+
+        vendor_csv = "\n".join(
+            [
+                "Date,Vch Type,Vch No.,Debit,Credit",
+                "23-Jul-25,Sales,INV/001,100000,",
+                "01-Oct-25,Sales,INV/002,196000,",
+                "20-Oct-25,Receipt,UTR-100,,296000",
+                "05-Nov-25,Sales,INV/003,49000,",
+            ]
+        ).encode("utf-8")
+
+        insp = client.post(
+            "/api/inspect-vendor",
+            files={"vendor_file": ("vendor.csv", vendor_csv, "text/csv")},
+        )
+        self.assertEqual(insp.status_code, 200)
+        self.assertEqual(insp.json()["summary"]["count"], 4)
+
+        resp = client.post(
+            "/api/reconcile",
+            files={
+                "sap_file": ("sap.xlsx", self.sap_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+                "dynamic_file": ("dyn.xlsx", self.dyn_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+                "vendor_file": ("vendor.csv", vendor_csv, "text/csv"),
+            },
+            data={"config_json": '{"cutoff_date":"2026-03-31"}'},
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["reco_summary"]["unexplained_variance"], 0.0)
+
+        dl = client.get(f"/api/export/{body['report_id']}")
+        self.assertEqual(dl.status_code, 200)
+        self.assertIn("spreadsheetml", dl.headers["content-type"])
+
+    def test_tally_complex_features_and_sap_only(self) -> None:
+        sap_csv = "\n".join(
+            [
+                "Document Type,Document Number,Invoice Reference,Posting Date,Reference,Document Date,Amount in Local Currency,Withholding Tax Amt,Clearing Document,Text,For IT",
+                "UK,970001,970001,31-Aug-25,INV-1,8/1/2025,-50000,0,,Legacy,Not consider",
+                "RE,35001,35001,15-Oct-25,INV-10,10/1/2025,-162000,-15000,,Inv 10,Invoice",
+                "KG,26001,26001,01-Mar-26,35001,3/1/2026,-12000,0,,TDS rectification for INV-10,TDS/credit note",
+                "RE,35002,35002,17-Nov-25,INV-11,10/29/2025,-255200,-4400,,Inv 11,Invoice",
+                "KZ,30001,35001,11-Sep-25,FCM-BATCH,9/11/2025,100000,0,,Batch 1,Payment",
+                "KZ,30002,35002,12-Sep-25,FCM-BATCH,9/12/2025,50000,0,,Batch 2,Payment",
+                "KZ,30003,30003,17-Feb-26,,2/17/2026,305030,30503,,Advance,Payment",
+                "KZ,30004,30004,17-Sep-25,,9/17/2025,37,0,,Penny,Payment",
+            ]
+        ).encode("utf-8")
+
+        tally_csv = "\n".join(
+            [
+                "Demo Vendor Pvt Ltd,,,,,,,,,,",
+                "Anika Industries,,,,,,,,,,",
+                "Ledger Account,,,,,,,,,,",
+                "1-Apr-25 to 31-Mar-26,,,,,,,,,,",
+                "Date,,Particulars,,,Vch Type,Vch No.,Debit,Credit,month,Reference",
+                "1-Oct-25,Cr,(as per details),,,Sales,INV-10,174000.00,,,",
+                ",,GST Sales,,,,,,150000.00 Cr,,",
+                ",,IGST,,,,,,27000.00 Cr,,",
+                "1-Oct-25,,TDS FY 25-26,,,,,3000.00 Dr,,,INV-10",
+                "29-Oct-25,Cr,(as per details),,,Sales,INV-11,259600.00,,,",
+                ",,GST Sales,,,,,,259600.00 Cr,,",
+                "21-Nov-25,Dr,TDS FY 25-26,,,Journal,203,,4400.00,Nov-25,Nov-25",
+                "11-Sep-25,Dr,Kotak Bank,,,Receipt,64,,150000.00,,",
+                "17-Sep-25,Dr,(as per details),,,Receipt,72,,36.64,,",
+                ",,Kotak Bank,,,,,37.00 Dr,,,",
+                ",,Round Off,,,,,,0.36 Cr,,",
+                "18-Feb-26,Dr,Kotak Bank,,,Receipt,275,,274527.00,,",
+                ",Dr,Closing Balance,,,,,,4636.36,,",
+            ]
+        ).encode("utf-8")
+
+        client = TestClient(app)
+        resp = client.post(
+            "/api/reconcile",
+            files={
+                "sap_file": ("sap.csv", sap_csv, "text/csv"),
+                "vendor_file": ("vendor.csv", tally_csv, "text/csv"),
+            },
+            data={"config_json": "{}"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["combine_summary"]["sap_excluded_count"], 1)
+        self.assertEqual(body["combine_summary"]["dynamic_count"], 0)
+        self.assertTrue(body["vendor_info"]["summary"]["balance_check_ok"])
+        self.assertEqual(body["reco_summary"]["unexplained_variance"], 0.0)
+        statuses = body["reco_summary"]["status_counts"]
+        self.assertEqual(statuses.get("Matched (TDS Rectified)"), 1)
+        self.assertEqual(statuses.get("Matched (Grouped Batch)"), 1)
+        self.assertEqual(statuses.get("Matched (Payment TDS Diff)"), 1)
+        self.assertEqual(statuses.get("Matched (Round-Off)"), 1)
+        self.assertEqual(body["reco_sheet"]["variance_check"], 0.0)
+
+        csv_dl = client.get(f"/api/export-reco-csv/{body['report_id']}")
+        self.assertEqual(csv_dl.status_code, 200)
+        self.assertIn("Invoice to be recorded in Anika", csv_dl.text)
+
+    def test_essential_upload_validation(self) -> None:
+        client = TestClient(app)
+
+        # 1. Empty file rejected cleanly
+        r_empty = client.post(
+            "/api/validate-file",
+            data={"role": "sap"},
+            files={"file": ("empty.csv", b"   ", "text/csv")},
+        )
+        self.assertEqual(r_empty.status_code, 400)
+        self.assertIn("empty", r_empty.json()["detail"].lower())
+
+        # 2. Wrong file in SAP slot (Dynamic file uploaded as SAP)
+        r_wrong_sap = client.post(
+            "/api/validate-file",
+            data={"role": "sap"},
+            files={"file": ("dyn.xlsx", self.dyn_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        )
+        self.assertEqual(r_wrong_sap.status_code, 400)
+        self.assertIn("dynamic", r_wrong_sap.json()["detail"].lower())
+
+        # 3. Wrong file in Dynamic slot (SAP uploaded as Dynamic)
+        r_wrong_dyn = client.post(
+            "/api/validate-file",
+            data={"role": "dynamic"},
+            files={"file": ("sap.xlsx", self.sap_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        )
+        self.assertEqual(r_wrong_dyn.status_code, 400)
+        self.assertIn("sap", r_wrong_dyn.json()["detail"].lower())
+
+        # 4. Wrong file in Vendor slot (SAP uploaded as Vendor)
+        r_wrong_ven = client.post(
+            "/api/validate-file",
+            data={"role": "vendor"},
+            files={"file": ("sap.xlsx", self.sap_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        )
+        self.assertEqual(r_wrong_ven.status_code, 400)
+        self.assertIn("sap", r_wrong_ven.json()["detail"].lower())
+        self.assertFalse(r_wrong_ven.json()["can_map"])
+
+        # 5. SAP missing required Document Type -> rejected; SAP missing optional WHT/For IT -> passes with warnings
+        sap_missing_type = b"Document Number,Posting Date,Reference,Amount in Local Currency\n35001,15-Oct-25,INV-1,-1000\n"
+        r_miss_type = client.post(
+            "/api/validate-file",
+            data={"role": "sap"},
+            files={"file": ("sap_bad.csv", sap_missing_type, "text/csv")},
+        )
+        self.assertEqual(r_miss_type.status_code, 400)
+        self.assertIn("Document Type", r_miss_type.json()["detail"])
+
+        sap_minimal_ok = b"Document Type,Document Number,Posting Date,Reference,Amount in Local Currency\nRE,35001,15-Oct-25,INV-1,-1000\n"
+        r_min_sap = client.post(
+            "/api/validate-file",
+            data={"role": "sap", "config_json": '{"exclude_filter_col":"For IT"}'},
+            files={"file": ("sap_min.csv", sap_minimal_ok, "text/csv")},
+        )
+        self.assertEqual(r_min_sap.status_code, 200)
+        self.assertTrue(r_min_sap.json()["valid"])
+        self.assertGreaterEqual(len(r_min_sap.json()["warnings"]), 1)
+
+        # 6. Dynamic missing External Document No. -> rejected
+        dyn_bad = b"Posting Date,Document Type,Document No.,Amount\n8/31/2025,Invoice,PPI-1,-1000\n"
+        r_dyn_bad = client.post(
+            "/api/validate-file",
+            data={"role": "dynamic"},
+            files={"file": ("dyn_bad.csv", dyn_bad, "text/csv")},
+        )
+        self.assertEqual(r_dyn_bad.status_code, 400)
+        self.assertIn("External Document No.", r_dyn_bad.json()["detail"])
+
+        # 7. Unusual Vendor file without detectable Date -> rejected on validate with can_map=True,
+        # while /api/inspect-vendor still opens cleanly so user can map columns
+        ven_weird = b"ColA,ColB,ColC\nRow1,INV-1,5000\n"
+        r_ven_bad = client.post(
+            "/api/validate-file",
+            data={"role": "vendor"},
+            files={"file": ("weird.csv", ven_weird, "text/csv")},
+        )
+        self.assertEqual(r_ven_bad.status_code, 400)
+        self.assertTrue(r_ven_bad.json()["can_map"])
+        r_insp = client.post(
+            "/api/inspect-vendor",
+            files={"vendor_file": ("weird.csv", ven_weird, "text/csv")},
+        )
+        self.assertEqual(r_insp.status_code, 200)
+        self.assertTrue(len(r_insp.json()["validation_errors"]) >= 1)
+
+        # 8. Minimal Vendor file with Date + Particulars + Debit + Credit (no Vch No.) passes with warning
+        ven_min = b"Date,Particulars,Debit,Credit\n15-Oct-25,Sales INV-1,1000,0\n"
+        r_ven_min = client.post(
+            "/api/validate-file",
+            data={"role": "vendor"},
+            files={"file": ("ven_min.csv", ven_min, "text/csv")},
+        )
+        self.assertEqual(r_ven_min.status_code, 200)
+        self.assertTrue(r_ven_min.json()["valid"])
+
+    def test_multi_sap_dedupe_ab_clearing_and_signed_wht(self) -> None:
+        sap1 = "\n".join(
+            [
+                "Document Type,Supplier,Document Number,Posting Date,Reference,Amount in Local Currency,Withholding Tax Amt,Text,Offsetting Account name",
+                "UK,1200,97001,31-Aug-25,INV-A,-1000.00,0,,Upload Balance",
+                "RE,1200,35001,10-Sep-25,INV-1,-1180.00,-20.00,,SR/IR Clearing",
+                "RE,1200,35002,11-Sep-25,INV-2,-590.00,-10.00,,SR/IR Clearing",
+                "RE,1200,35003,11-Sep-25,INV-2,590.00,10.00,MR8M,SR/IR Clearing",
+                "AB,1200,11001,12-Sep-25,,-999.00,0,,Rounding Off",
+                "AB,1200,11001,12-Sep-25,,1000.00,0,,Rounding Off",
+                "KR,1200,29001,15-Sep-25,INV-1-TDS,-10.00,0,,TDS Payable 194C",
+                "RE,1201,35099,20-Sep-25,INV-UP,-500.00,-5.00,,SR/IR Clearing",
+            ]
+        ).encode("utf-8")
+        # SAP2 contains overlapping INV-UP plus one new row INV-UP2
+        sap2 = "\n".join(
+            [
+                "Document Type,Supplier,Document Number,Posting Date,Reference,Amount in Local Currency,Withholding Tax Amt,Text,Offsetting Account name",
+                "RE,1201,35099,20-Sep-25,INV-UP,-500.00,-5.00,,SR/IR Clearing",
+                "RE,1201,35100,21-Sep-25,INV-UP2,-200.00,-2.00,,SR/IR Clearing",
+            ]
+        ).encode("utf-8")
+        ven = "\n".join(
+            [
+                "Date,Vch Type,Document Number,Reference,Dr,Cr,TDS",
+                "10-Sep-25,INVOICE,INV-1,INV-1,1200.00,0,0",
+                "10-Sep-25,ADJUSTMENTS,901,INV-1,0,20.00,20.00",
+                "10-Sep-25,ADJUSTMENTS,902,INV-1,10.00,0,0",
+                "20-Sep-25,INVOICE,INV-UP,INV-UP,505.00,0,0",
+                "20-Sep-25,ADJUSTMENTS,903,INV-UP,0,5.00,5.00",
+                "21-Sep-25,INVOICE,INV-UP2,INV-UP2,202.00,0,0",
+                "21-Sep-25,ADJUSTMENTS,904,INV-UP2,0,2.00,2.00",
+            ]
+        ).encode("utf-8")
+
+        client = TestClient(app)
+        resp = client.post(
+            "/api/reconcile",
+            files=[
+                ("sap_file", ("sap1.csv", sap1, "text/csv")),
+                ("sap_file", ("sap2.csv", sap2, "text/csv")),
+                ("vendor_file", ("ven.csv", ven, "text/csv")),
+            ],
+            data={"config_json": "{}"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        cs = body["combine_summary"]
+        self.assertEqual(cs["cross_sap_dupe_count"], 1)
+        self.assertEqual(cs["ab_count"], 2)
+        self.assertEqual(cs["uk_count"], 1)
+        # Active SAP: INV-1 (-1180) + INV-2 (-590+590) + KR-TDS (-10) + INV-UP (-500) + INV-UP2 (-200) = -1890
+        self.assertAlmostEqual(cs["sap_kept_total"], -1890.00, places=2)
+        totals = body["reco_sheet"]["totals"]
+        # Signed WHT: INV-1 (-20) + INV-2 (-10+10=0) + INV-UP (-5) + INV-UP2 (-2) + KR-TDS (+10) = -17.00
+        self.assertAlmostEqual(totals["our_tds"], -17.00, places=2)
+        # Vendor ADJUSTMENTS net: -20 + 10 - 5 - 2 = -17.00
+        self.assertAlmostEqual(totals["ven_tds"], -17.00, places=2)
+        self.assertAlmostEqual(totals["our_net"], 1890.00, places=2)
+        self.assertAlmostEqual(totals["ven_net"], 1890.00, places=2)
+        self.assertEqual(body["reco_sheet"]["variance_check"], 0.0)
+        self.assertEqual(body["reco_summary"]["unexplained_variance"], 0.0)
+
+    def test_dynamic_unnamed_column_tds_and_blank_jv(self) -> None:
+        dyn = "\n".join(
+            [
+                "Posting Date,Document Type,Document No.,External Document No.,Amount,Description,TDS Section Code,Double,Column1",
+                "8/10/2025,Invoice,PPI-1,BN-100,-10000.00,Inv 100,194C,FALSE,100.00",
+                "8/15/2025,Payment,BP-1,,5000.00,Pay 1,,FALSE,50.00",
+                "8/20/2025, ,AI-JV-1,,-40.00,TDS Payable - Contractor,,FALSE,#N/A",
+                "8/21/2025, ,AI-JV-2,,-200.00,Vendor JV,,FALSE,#N/A",
+                "8/21/2025, ,AI-JV-2,,200.00,Vendor JV,,FALSE,#N/A",
+            ]
+        ).encode("utf-8")
+        from backend.parsers import parse_dynamic_file
+
+        parsed = parse_dynamic_file(dyn, "dyn.csv")
+        self.assertEqual(parsed["tds_column"], "Column1")
+        self.assertAlmostEqual(parsed["tds_total"], 150.00, places=2)
+        self.assertEqual(parsed["blank_jv_count"], 3)
+        cats = {e["doc_no"]: e["category"] for e in parsed["entries"] if e["doc_no"] == "AI-JV-1"}
+        self.assertEqual(cats["AI-JV-1"], "Credit/TDS Note")
+        jv2_cats = [e["category"] for e in parsed["entries"] if e["doc_no"] == "AI-JV-2"]
+        self.assertEqual(sorted(jv2_cats), ["Credit/TDS Note", "Invoice"])
+
+    def test_oracle_debtor_soa_preflight_and_profiles(self) -> None:
+        from pathlib import Path
+        import tempfile
+        from backend.profiles import delete_profile, find_matching_profile, save_profile
+
+        sap = "\n".join(
+            [
+                "Document Type,Document Number,Posting Date,Reference,Amount in Local Currency,Withholding Tax Amt",
+                "RE,3501,05-Oct-25,BNMHPAN001,-990.00,-10.00",
+                "KZ,3001,10-Oct-25,3001,990.00,0",
+            ]
+        ).encode("utf-8")
+        oracle_ven = "\n".join(
+            [
+                "Debtor's Statement of Accounts,,,,,,,,,,,,,",
+                "From Date 01-OCT-2025,,,,,,,,,,,,,",
+                "To Date 31-OCT-2025,,,,,,,,,,,,,",
+                "Entity Vendor Corp,,,,,,,,,,,,,",
+                "Customer Name Buyer Private Limited,,,,,,,,,,,,,",
+                "Document Type,Site Name,Site Num,Document Number,UTR / Cheque No,Instrument Amount,TDS,Transaction Date,Accounting Date,Details / Narration,Dr,Cr,Net,Common COLUMNS",
+                "INVOICE ,Site1,1,BNMHPAN001,31888399361DC/AN,0.00,0.00,10/5/2025,05-10-2025, ,1000.00,0.00,1000.00,BNMHPAN001",
+                "ADJUSTMENTS ,Site1,1,2456446,BNMHPAN001,0.00,10.00,10/5/2025,05-10-2025, ,0.00,10.00,990.00,BNMHPAN001",
+                "RECEIPTS ,Site1,1,60123,31888399361DC/AN,-990.00,0.00,10/10/2025,10-10-2025, ,0.00,990.00,0.00,",
+                "INVOICE ,Site1,1,BNMHPAN002,99999999DC/AN,0.00,0.00,10/12/2025,12-10-2025, ,500.00,0.00,500.00,BNMHPAN002",
+                "CREDIT MEMO ,Site1,1,CNMH002,BNMHPAN002,0.00,0.00,10/15/2025,15-10-2025, ,0.00,500.00,0.00,BNMHPAN002",
+                ",,,,,,,,,Closing Balance:-,0.00,0.00,,",
+            ]
+        ).encode("utf-8")
+
+        client = TestClient(app)
+        # Stage 1 Preflight succeeds cleanly with auto vendor_ar polarity & balance tie-out
+        r_pf = client.post(
+            "/api/preflight",
+            files=[
+                ("sap_file", ("sap.csv", sap, "text/csv")),
+                ("vendor_file", ("vendor.csv", oracle_ven, "text/csv")),
+            ],
+            data={"config_json": "{}"},
+        )
+        self.assertEqual(r_pf.status_code, 200)
+        pf = r_pf.json()
+        self.assertTrue(pf["ready_to_reconcile"])
+        self.assertEqual(pf["vendor_check"]["sign_mode"], "vendor_ar")
+        self.assertTrue(pf["vendor_check"]["balance_check_ok"])
+        self.assertTrue(pf["vendor_check"]["sign_polarity_ok"])
+        self.assertEqual(pf["vendor_check"]["direct_invoice_key_overlap"], 1)
+
+        # Inverted Sign Mode must fail preflight & reconcile gate cleanly!
+        r_bad_pf = client.post(
+            "/api/preflight",
+            files=[
+                ("sap_file", ("sap.csv", sap, "text/csv")),
+                ("vendor_file", ("vendor.csv", oracle_ven, "text/csv")),
+            ],
+            data={"config_json": '{"vendor_sign_mode":"our_ap"}'},
+        )
+        self.assertEqual(r_bad_pf.status_code, 200)
+        bad_pf = r_bad_pf.json()
+        self.assertFalse(bad_pf["ready_to_reconcile"])
+        self.assertTrue(any("inverted" in x.lower() for x in bad_pf["blocking_issues"]))
+
+        r_bad_reco = client.post(
+            "/api/reconcile",
+            files=[
+                ("sap_file", ("sap.csv", sap, "text/csv")),
+                ("vendor_file", ("vendor.csv", oracle_ven, "text/csv")),
+            ],
+            data={"config_json": '{"vendor_sign_mode":"our_ap"}'},
+        )
+        self.assertEqual(r_bad_reco.status_code, 400)
+
+        # Full Reconcile succeeds with 0.00 variance and links CREDIT MEMO onto BNMHPAN002
+        r_ok = client.post(
+            "/api/reconcile",
+            files=[
+                ("sap_file", ("sap.csv", sap, "text/csv")),
+                ("vendor_file", ("vendor.csv", oracle_ven, "text/csv")),
+            ],
+            data={"config_json": "{}"},
+        )
+        self.assertEqual(r_ok.status_code, 200)
+        body = r_ok.json()
+        self.assertEqual(body["reco_summary"]["unexplained_variance"], 0.0)
+        self.assertEqual(body["reco_sheet"]["variance_check"], 0.0)
+        self.assertAlmostEqual(body["reco_sheet"]["totals"]["ven_cn"], -500.0, places=2)
+        self.assertAlmostEqual(body["reco_sheet"]["totals"]["ven_tds"], -10.0, places=2)
+        self.assertAlmostEqual(body["reco_sheet"]["totals"]["ven_net"], 0.0, places=2)
+
+        # Profile save/lookup/delete using temporary file path
+        with tempfile.TemporaryDirectory() as tmpd:
+            pp = Path(tmpd) / "profiles.json"
+            hdrs = body["vendor_info"]["headers"]
+            saved = save_profile(
+                {
+                    "label": "Vendor Corp SOA",
+                    "header_fingerprint": pf["vendor_check"]["header_fingerprint"],
+                    "sign_mode": "vendor_ar",
+                    "doc_type_overrides": {"ADJUSTMENTS": "TDS Journal"},
+                },
+                profiles_path=pp,
+            )
+            found = find_matching_profile(hdrs, profiles_path=pp)
+            self.assertIsNotNone(found)
+            self.assertEqual(found["label"], "Vendor Corp SOA")
+            self.assertTrue(delete_profile(saved["id"], profiles_path=pp))
+            self.assertIsNone(find_matching_profile(hdrs, profiles_path=pp))
+
+
+if __name__ == "__main__":
+    unittest.main()

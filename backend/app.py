@@ -1,0 +1,655 @@
+"""FastAPI backend for the Automated Vendor Reconciliation Studio."""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from collections import OrderedDict
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from .exporter import export_reconciliation_excel
+from .parsers import (
+    combine_our_books,
+    parse_dynamic_file,
+    parse_sap_files,
+    parse_vendor_file,
+)
+from .profiles import (
+    build_preflight_report,
+    compute_header_fingerprint,
+    delete_profile,
+    find_matching_profile,
+    load_profiles,
+    save_profile,
+)
+from .reco_sheet import build_reco_statement, export_reco_statement_csv
+from .reconciler import reconcile_ledgers
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+STATIC_DIR = BASE_DIR / "static"
+
+app = FastAPI(title="Vendor Reconciliation Automation", version="1.1.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# In-memory bounded cache of generated Excel & Reco CSV exports (max 25 reports)
+_REPORT_CACHE: OrderedDict[str, tuple[str, bytes, str, bytes]] = OrderedDict()
+
+
+def _store_report(filename_base: str, xlsx_bytes: bytes, csv_bytes: bytes) -> str:
+    report_id = uuid.uuid4().hex[:12]
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", filename_base).strip("_") or "vendor"
+    _REPORT_CACHE[report_id] = (
+        f"Vendor_Reco_{safe_name}.xlsx",
+        xlsx_bytes,
+        f"Vendor_Reco_{safe_name}.csv",
+        csv_bytes,
+    )
+    while len(_REPORT_CACHE) > 25:
+        _REPORT_CACHE.popitem(last=False)
+    return report_id
+
+
+def _parse_cfg(config_json: str) -> dict[str, Any]:
+    if not config_json:
+        return {}
+    try:
+        parsed = json.loads(config_json)
+        return parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid config JSON: {exc}") from exc
+
+
+async def _read_upload_items(files: list[UploadFile], label: str) -> list[tuple[bytes, str]]:
+    items: list[tuple[bytes, str]] = []
+    for f in files:
+        if not f or not f.filename:
+            continue
+        raw = await f.read()
+        if not raw or not raw.strip():
+            raise ValueError(f"Uploaded {label} file '{f.filename}' is empty (0 bytes).")
+        items.append((raw, f.filename))
+    return items
+
+
+async def _parse_inputs_bundle(
+    sap_items: list[tuple[bytes, str]],
+    dyn_bytes_name: tuple[bytes, str] | None,
+    ven_bytes_name: tuple[bytes, str],
+    cfg: dict[str, Any],
+    strict_vendor: bool = True,
+) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any], dict[str, Any]]:
+    """Shared parser orchestration for both /api/preflight and /api/reconcile."""
+    sap_parsed = parse_sap_files(
+        sap_items,
+        sheet_name=cfg.get("sap_sheet_name"),
+        exclude_doc_types=cfg.get("exclude_doc_types", ["UK"]),
+        exclude_filter_col=cfg.get("exclude_filter_col"),
+        exclude_filter_values=cfg.get("exclude_filter_values", ["not consider", "not-consider"]),
+        exclude_clearing_ab=bool(cfg.get("exclude_clearing_ab", True)),
+        dedupe_across_sap=bool(cfg.get("dedupe_sap_duplicates", True)),
+    )
+
+    dyn_parsed = None
+    if dyn_bytes_name is not None:
+        dyn_parsed = parse_dynamic_file(
+            dyn_bytes_name[0],
+            dyn_bytes_name[1],
+            sheet_name=cfg.get("dynamic_sheet_name"),
+            dynamic_tds_col=cfg.get("dynamic_tds_col"),
+        )
+
+    combined = combine_our_books(
+        sap_parsed,
+        dyn_parsed,
+        dedupe_cross_file_exact=bool(cfg.get("dedupe_cross_file_exact", True)),
+    )
+
+    our_inv_refs = {
+        e["ext_ref_key"]
+        for e in combined["entries"]
+        if e["category"] == "Invoice" and e.get("ext_ref_key")
+    }
+
+    vendor_parsed = parse_vendor_file(
+        ven_bytes_name[0],
+        ven_bytes_name[1],
+        sheet_name=cfg.get("vendor_sheet_name") or None,
+        header_row_override=cfg.get("vendor_header_row"),
+        column_map_override=cfg.get("vendor_column_map"),
+        sign_mode=cfg.get("vendor_sign_mode", "auto"),
+        our_invoice_ref_keys=our_inv_refs,
+        strict=strict_vendor,
+        doc_type_overrides=cfg.get("vendor_doc_type_overrides"),
+    )
+    return sap_parsed, dyn_parsed, combined, vendor_parsed
+
+
+@app.api_route("/api/health", methods=["GET", "HEAD"])
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/api/profiles")
+def list_vendor_profiles() -> dict[str, Any]:
+    return {"profiles": load_profiles()}
+
+
+@app.post("/api/profiles")
+def upsert_vendor_profile(payload: dict[str, Any]) -> dict[str, Any]:
+    saved = save_profile(payload)
+    return {"status": "saved", "profile": saved}
+
+
+@app.delete("/api/profiles/{profile_id}")
+def remove_vendor_profile(profile_id: str) -> dict[str, Any]:
+    if not delete_profile(profile_id):
+        raise HTTPException(status_code=404, detail="Profile not found.")
+    return {"status": "deleted", "id": profile_id}
+
+
+@app.post("/api/validate-file")
+async def validate_uploaded_file(
+    role: str = Form(...),
+    file: list[UploadFile] = File(...),
+    config_json: str = Form("{}"),
+) -> Response:
+    """Validate uploaded SAP (1 or more), Dynamic, or Vendor file(s) immediately on upload."""
+    try:
+        cfg = _parse_cfg(config_json)
+    except ValueError:
+        cfg = {}
+
+    role_norm = (role or "").strip().lower()
+    fname = file[0].filename if file and file[0].filename else f"{role_norm}.csv"
+    try:
+        items = await _read_upload_items(file, role_norm.upper())
+        if not items:
+            raise ValueError(f"Uploaded {role_norm.upper()} file '{fname}' is empty (0 bytes).")
+
+        if role_norm == "sap":
+            parsed = parse_sap_files(
+                items,
+                sheet_name=cfg.get("sap_sheet_name"),
+                exclude_doc_types=cfg.get("exclude_doc_types", ["UK"]),
+                exclude_filter_col=cfg.get("exclude_filter_col"),
+                exclude_filter_values=cfg.get("exclude_filter_values", ["not consider", "not-consider"]),
+                exclude_clearing_ab=bool(cfg.get("exclude_clearing_ab", True)),
+                dedupe_across_sap=bool(cfg.get("dedupe_sap_duplicates", True)),
+            )
+            file_note = f"{len(items)} files • " if len(items) > 1 else ""
+            dupe_note = (
+                f", {parsed['filter_breakdown'].get('cross_sap_dupe_count', 0)} cross-SAP dupes removed"
+                if parsed["filter_breakdown"].get("cross_sap_dupe_count", 0)
+                else ""
+            )
+            return JSONResponse(
+                {
+                    "valid": True,
+                    "role": "sap",
+                    "summary": (
+                        f"{file_note}{parsed['raw_valid_count']} rows "
+                        f"({parsed['excluded_count']} excluded{dupe_note}, {parsed['kept_count']} active) • "
+                        f"Net {parsed['kept_total']:,.2f}"
+                    ),
+                    "warnings": parsed.get("warnings", []),
+                    "details": {
+                        "file_count": len(items),
+                        "filenames": parsed.get("filenames", [fname]),
+                        "filter_breakdown": parsed.get("filter_breakdown", {}),
+                    },
+                }
+            )
+
+        raw_bytes, fname = items[0]
+        if role_norm in {"dyn", "dynamic"}:
+            parsed = parse_dynamic_file(
+                raw_bytes,
+                fname,
+                sheet_name=cfg.get("dynamic_sheet_name"),
+                dynamic_tds_col=cfg.get("dynamic_tds_col"),
+            )
+            tds_note = (
+                f" • TDS: {parsed['tds_column']} ({parsed['tds_total']:,.2f})"
+                if parsed.get("tds_column")
+                else ""
+            )
+            return JSONResponse(
+                {
+                    "valid": True,
+                    "role": "dynamic",
+                    "summary": f"{parsed['count']} rows • Net {parsed['total']:,.2f}{tds_note}",
+                    "warnings": parsed.get("warnings", []),
+                    "details": {
+                        "tds_column": parsed.get("tds_column"),
+                        "tds_total": parsed.get("tds_total", 0.0),
+                        "blank_jv_count": parsed.get("blank_jv_count", 0),
+                    },
+                }
+            )
+
+        if role_norm in {"ven", "vendor"}:
+            parsed = parse_vendor_file(
+                raw_bytes,
+                fname,
+                sheet_name=cfg.get("vendor_sheet_name") or None,
+                header_row_override=cfg.get("vendor_header_row"),
+                column_map_override=cfg.get("vendor_column_map"),
+                sign_mode=cfg.get("vendor_sign_mode", "auto"),
+                strict=True,
+                doc_type_overrides=cfg.get("vendor_doc_type_overrides"),
+            )
+            meta = parsed["metadata"]
+            vsum = parsed["summary"]
+            matched_profile = find_matching_profile(parsed["headers"])
+            per = meta.get("period_text") or (
+                f"{meta.get('effective_period_start')} to {meta.get('effective_period_end')}"
+                if meta.get("effective_period_start")
+                else "Period auto-detected"
+            )
+            bal_note = (
+                " • Balance Check PASS"
+                if vsum.get("balance_check_ok") is True
+                else (" • Check Closing Balance" if vsum.get("balance_check_ok") is False else "")
+            )
+            return JSONResponse(
+                {
+                    "valid": True,
+                    "role": "vendor",
+                    "summary": f"{vsum['count']} entries • {per}{bal_note} • Sign: {parsed['sign_mode']}",
+                    "warnings": parsed.get("warnings", []),
+                    "details": {
+                        "sign_mode": parsed["sign_mode"],
+                        "sign_polarity_ok": vsum.get("sign_polarity_ok"),
+                        "balance_check_ok": vsum.get("balance_check_ok"),
+                        "balance_check_diff": vsum.get("balance_check_diff"),
+                        "header_fingerprint": compute_header_fingerprint(parsed["headers"]),
+                        "matched_profile": matched_profile,
+                        "doc_type_breakdown": parsed.get("doc_type_breakdown", []),
+                    },
+                }
+            )
+
+        raise ValueError(f"Unknown upload role '{role}'.")
+
+    except ValueError as exc:
+        msg = str(exc)
+        can_map = role_norm in {"ven", "vendor"} and "Wrong file uploaded" not in msg and "is empty" not in msg
+        return JSONResponse(
+            status_code=400,
+            content={"valid": False, "role": role_norm, "detail": msg, "can_map": can_map},
+        )
+    except Exception as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"valid": False, "role": role_norm, "detail": f"Could not read '{fname}': {exc}", "can_map": False},
+        )
+
+
+@app.post("/api/inspect-vendor")
+async def inspect_vendor(
+    vendor_file: UploadFile = File(...),
+    sheet_name: str | None = Form(None),
+    header_row: int | None = Form(None),
+    column_map_json: str | None = Form(None),
+    sign_mode: str = Form("auto"),
+    doc_type_overrides_json: str | None = Form(None),
+) -> dict[str, Any]:
+    """Inspect an arbitrary vendor file and return detected structure, doc types, preview, and parsed sample."""
+    try:
+        v_bytes = await vendor_file.read()
+        col_map = json.loads(column_map_json) if column_map_json else None
+        dt_overrides = json.loads(doc_type_overrides_json) if doc_type_overrides_json else None
+        parsed = parse_vendor_file(
+            v_bytes,
+            vendor_file.filename or "vendor.csv",
+            sheet_name=sheet_name or None,
+            header_row_override=header_row,
+            column_map_override=col_map,
+            sign_mode=sign_mode or "auto",
+            strict=False,
+            doc_type_overrides=dt_overrides,
+        )
+        fp = compute_header_fingerprint(parsed["headers"])
+        matched_profile = find_matching_profile(parsed["headers"])
+        return {
+            "filename": parsed["filename"],
+            "format": parsed["format"],
+            "sheets": parsed["sheets"],
+            "selected_sheet": parsed["selected_sheet"],
+            "header_row": parsed["header_row"],
+            "headers": parsed["headers"],
+            "header_fingerprint": fp,
+            "matched_profile": matched_profile,
+            "column_map": parsed["column_map"],
+            "sign_mode": parsed["sign_mode"],
+            "metadata": parsed["metadata"],
+            "summary": parsed["summary"],
+            "doc_type_breakdown": parsed.get("doc_type_breakdown", []),
+            "raw_preview": parsed["raw_preview"],
+            "parsed_preview": parsed["entries"][:40],
+            "validation_errors": parsed.get("validation_errors", []),
+            "warnings": parsed.get("warnings", []),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/preflight")
+async def run_preflight_verification(
+    sap_file: list[UploadFile] = File(...),
+    vendor_file: UploadFile = File(...),
+    dynamic_file: UploadFile | None = File(None),
+    config_json: str = Form("{}"),
+) -> dict[str, Any]:
+    """Stage-1 Semantic Preflight Verification across SAP(s), Dynamic, and Vendor before Reconcile."""
+    try:
+        cfg = _parse_cfg(config_json)
+        sap_items = await _read_upload_items(sap_file, "SAP")
+        if not sap_items:
+            raise ValueError("At least one SAP file is required.")
+
+        dyn_item = None
+        if dynamic_file is not None and dynamic_file.filename:
+            d_bytes = await dynamic_file.read()
+            if not d_bytes or not d_bytes.strip():
+                raise ValueError(f"Uploaded Dynamic file '{dynamic_file.filename}' is empty (0 bytes).")
+            dyn_item = (d_bytes, dynamic_file.filename)
+
+        v_bytes = await vendor_file.read()
+        if not v_bytes or not v_bytes.strip():
+            raise ValueError(f"Uploaded Vendor file '{vendor_file.filename}' is empty (0 bytes).")
+        ven_item = (v_bytes, vendor_file.filename or "vendor.csv")
+
+        sap_parsed, dyn_parsed, combined, vendor_parsed = await _parse_inputs_bundle(
+            sap_items, dyn_item, ven_item, cfg, strict_vendor=False
+        )
+        report = build_preflight_report(sap_parsed, dyn_parsed, combined, vendor_parsed)
+        report["matched_profile"] = find_matching_profile(vendor_parsed["headers"])
+        return report
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Preflight error: {exc}") from exc
+
+
+@app.post("/api/reconcile")
+async def run_reconciliation(
+    sap_file: list[UploadFile] = File(...),
+    vendor_file: UploadFile = File(...),
+    dynamic_file: UploadFile | None = File(None),
+    config_json: str = Form("{}"),
+) -> dict[str, Any]:
+    """Combine SAP(s) + Dynamic, remove duplicates, verify & parse Vendor, reconcile, and stage exports."""
+    try:
+        cfg = _parse_cfg(config_json)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        sap_items = await _read_upload_items(sap_file, "SAP")
+        if not sap_items:
+            raise ValueError("At least one SAP file is required.")
+
+        dyn_item = None
+        if dynamic_file is not None and dynamic_file.filename:
+            d_bytes = await dynamic_file.read()
+            if not d_bytes or not d_bytes.strip():
+                raise ValueError(f"Uploaded Dynamic file '{dynamic_file.filename}' is empty (0 bytes).")
+            dyn_item = (d_bytes, dynamic_file.filename)
+
+        v_bytes = await vendor_file.read()
+        if not v_bytes or not v_bytes.strip():
+            raise ValueError(f"Uploaded Vendor file '{vendor_file.filename}' is empty (0 bytes).")
+        ven_item = (v_bytes, vendor_file.filename or "vendor.csv")
+
+        sap_parsed, dyn_parsed, combined, vendor_parsed = await _parse_inputs_bundle(
+            sap_items, dyn_item, ven_item, cfg, strict_vendor=True
+        )
+        preflight = build_preflight_report(sap_parsed, dyn_parsed, combined, vendor_parsed)
+        if not preflight["ready_to_reconcile"]:
+            raise ValueError(" ; ".join(preflight["blocking_issues"]))
+
+        cutoff_date = cfg.get("cutoff_date")
+        # Distinguish None (auto-detect) from "" (disabled)
+        if cutoff_date is None and cfg.get("use_cutoff", True) is False:
+            cutoff_date = ""
+
+        reco = reconcile_ledgers(
+            combined,
+            vendor_parsed,
+            cutoff_date=cutoff_date,
+            payment_date_tolerance_days=int(cfg.get("payment_date_tolerance_days", 15)),
+            roundoff_tolerance=float(cfg.get("roundoff_tolerance", 5.0)),
+            enable_fuzzy_ref=bool(cfg.get("enable_fuzzy_ref", True)),
+            enable_contra_detection=bool(cfg.get("enable_contra_detection", True)),
+        )
+
+        reco_sheet = build_reco_statement(
+            combined,
+            vendor_parsed,
+            roundoff_tolerance=float(cfg.get("roundoff_tolerance", 5.0)),
+            enable_fuzzy_ref=bool(cfg.get("enable_fuzzy_ref", True)),
+            our_label=cfg.get("our_label"),
+            vendor_label=cfg.get("vendor_label"),
+        )
+
+        xlsx_bytes = export_reconciliation_excel(combined, vendor_parsed, reco, reco_sheet=reco_sheet)
+        csv_bytes = export_reco_statement_csv(reco_sheet)
+        vendor_label = (
+            vendor_parsed["metadata"].get("vendor_name")
+            or (combined["summary"]["vendor_names"][0] if combined["summary"]["vendor_names"] else "")
+            or Path(vendor_file.filename or "vendor").stem
+        )
+        report_id = _store_report(vendor_label, xlsx_bytes, csv_bytes)
+
+        return {
+            "report_id": report_id,
+            "preflight": preflight,
+            "sap_info": {
+                "filename": sap_parsed["filename"],
+                "filenames": sap_parsed.get("filenames", [sap_parsed["filename"]]),
+                "sheets": sap_parsed["sheets"],
+                "selected_sheet": sap_parsed["selected_sheet"],
+                "header_row": sap_parsed["header_row"],
+                "footer_notes": sap_parsed["footer_notes"],
+                "warnings": sap_parsed.get("warnings", []),
+            },
+            "dynamic_info": {
+                "filename": dyn_parsed["filename"],
+                "sheets": dyn_parsed["sheets"],
+                "selected_sheet": dyn_parsed["selected_sheet"],
+                "header_row": dyn_parsed["header_row"],
+                "tds_column": dyn_parsed.get("tds_column"),
+                "tds_total": dyn_parsed.get("tds_total", 0.0),
+                "warnings": dyn_parsed.get("warnings", []),
+            }
+            if dyn_parsed
+            else None,
+            "vendor_info": {
+                "filename": vendor_parsed["filename"],
+                "format": vendor_parsed["format"],
+                "sheets": vendor_parsed["sheets"],
+                "selected_sheet": vendor_parsed["selected_sheet"],
+                "header_row": vendor_parsed["header_row"],
+                "headers": vendor_parsed["headers"],
+                "column_map": vendor_parsed["column_map"],
+                "sign_mode": vendor_parsed["sign_mode"],
+                "metadata": vendor_parsed["metadata"],
+                "summary": vendor_parsed["summary"],
+                "doc_type_breakdown": vendor_parsed.get("doc_type_breakdown", []),
+                "raw_preview": vendor_parsed["raw_preview"],
+                "skipped_footer_rows": vendor_parsed["skipped_footer_rows"],
+                "warnings": vendor_parsed.get("warnings", []),
+            },
+            "combine_summary": combined["summary"],
+            "combined_entries": combined["entries"],
+            "excluded_duplicates": combined["excluded_duplicates"],
+            "vendor_entries": vendor_parsed["entries"],
+            "reco_sheet": reco_sheet,
+            "reco_summary": reco["summary"],
+            "cutoff_date": reco["cutoff_date"],
+            "bridge": reco["bridge"],
+            "groups": reco["groups"],
+            "discrepancies": reco["discrepancies"],
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Reconciliation error: {exc}") from exc
+
+
+@app.get("/api/export/{report_id}")
+def download_excel_report(report_id: str) -> Response:
+    if report_id not in _REPORT_CACHE:
+        raise HTTPException(status_code=404, detail="Report expired or not found. Please run reconciliation again.")
+    filename, xlsx_data, _, _ = _REPORT_CACHE[report_id]
+    return Response(
+        content=xlsx_data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/export-reco-csv/{report_id}")
+def download_reco_csv(report_id: str) -> Response:
+    if report_id not in _REPORT_CACHE:
+        raise HTTPException(status_code=404, detail="Report expired or not found. Please run reconciliation again.")
+    _, _, csv_name, csv_data = _REPORT_CACHE[report_id]
+    return Response(
+        content=csv_data,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{csv_name}"'},
+    )
+
+
+# ---------------------------------------------------------------------------
+# File format templates — downloadable sample CSVs for each upload slot
+# ---------------------------------------------------------------------------
+
+_TEMPLATES: dict[str, tuple[str, str]] = {
+    "sap": (
+        "SAP_Vendor_LineItems_Template.csv",
+        "\r\n".join([
+            # Row 0: Company / export header (optional — parser auto-detects data rows)
+            "Company Code,Vendor Reconciliation Export,,,,,,,,,,",
+            # Row 1: blank spacer
+            ",,,,,,,,,,,,",
+            # Row 2: actual column headers (the parser detects this row automatically)
+            (
+                "Document Type,Document Number,Posting Date,Reference,"
+                "Amount in Local Currency,Withholding Tax Amt,Clearing Document,"
+                "Clearing Date,For IT,Assignment,Text,Business Place"
+            ),
+            # Row 3–9: realistic sample data rows
+            "RE,1900001,01-Oct-25,INV/2025/001,-118000.00,-2000.00,,,not consider,,Supplier Invoice Oct,MUM",
+            "KZ,1500001,10-Oct-25,1900001,118000.00,0.00,1500001,10-Oct-25,,,Payment against INV/2025/001,MUM",
+            "RE,1900002,05-Oct-25,INV/2025/002,-59000.00,-1000.00,,,,, Supplier Invoice Oct 2,MUM",
+            "KZ,1500002,15-Oct-25,1900002,59000.00,0.00,1500002,15-Oct-25,,,Payment against INV/2025/002,MUM",
+            "RE,1900003,12-Oct-25,INV/2025/003,-23600.00,-400.00,,,,, Supplier Invoice Oct 3,DEL",
+            "AB,9900001,31-Oct-25,,0.00,0.00,9900001,31-Oct-25,,,Clearing rounding,MUM",
+            "UK,9800001,31-Oct-25,,5000.00,0.00,,,not consider,,Unknown clearing,MUM",
+            # Row 10: explanation comment rows (parser skips rows without valid doc numbers)
+            "# --- COLUMN GUIDE ---,,,,,,,,,,,,",
+            "# Document Type: RE=Invoice  KZ=Payment  AB=Clearing(excluded)  UK=Unknown(excluded),,,,,,,,,,,,",
+            "# Amount in Local Currency: negative = payable (invoice)  positive = received (payment),,,,,,,,,,,,",
+            "# Withholding Tax Amt: TDS amount (negative on invoices),,,,,,,,,,,,",
+            "# Clearing Document: filled when payment is matched to invoice,,,,,,,,,,,,",
+            "# For IT: rows marked 'not consider' or 'not-consider' are excluded from reco,,,,,,,,,,,,",
+        ]),
+    ),
+    "dynamic": (
+        "Dynamic_NAV_BC_Template.csv",
+        "\r\n".join([
+            # Actual column headers
+            (
+                "Posting Date,Document Type,Document No.,External Document No.,"
+                "Amount,Remaining Amount,Description,Open,TDS Section Code,TDS Amount"
+            ),
+            # Sample data rows
+            "10/01/2025,Invoice,PPI-2025-001,INV/2025/001,-118000.00,-118000.00,Supplier Invoice Oct,Yes,194C,2000.00",
+            "10/10/2025,Payment,BPP-2025-001,,118000.00,0.00,Payment INV/2025/001,No,,0.00",
+            "10/05/2025,Invoice,PPI-2025-002,INV/2025/002,-59000.00,-59000.00,Supplier Invoice Oct 2,Yes,194C,1000.00",
+            "10/15/2025,Payment,BPP-2025-002,,59000.00,0.00,Payment INV/2025/002,No,,0.00",
+            "10/20/2025, ,AI-JV-TDS-001,,-2000.00,-2000.00,TDS Payable - Contractor 194C,Yes,,0.00",
+            "10/20/2025,Credit Memo,CM-2025-001,INV/2025/003,-5000.00,-5000.00,Credit Note against Oct Invoice,Yes,,0.00",
+            # Guide rows
+            "# --- COLUMN GUIDE ---,,,,,,,,,",
+            "# Document Type: Invoice / Payment / Credit Memo / blank(JV) — blank rows auto-classified,,",
+            "# External Document No.: vendor's invoice number — used to match with SAP Reference,,",
+            "# Amount: negative=payable(invoice/CN)  positive=received(payment),,",
+            "# TDS Amount (or unnamed Column1): TDS withheld on each invoice row,,",
+            "# Note: 'TDS Section Code' is a text code column — not used as the TDS amount,,",
+        ]),
+    ),
+    "vendor": (
+        "Vendor_Statement_Template.csv",
+        "\r\n".join([
+            # Optional metadata header rows (parsed automatically for date range, entity name)
+            "Statement of Account,,,,,,,",
+            "From Date 01-OCT-2025,,,,,,,",
+            "To Date 31-OCT-2025,,,,,,,",
+            "Vendor / Entity Name,Supplier Corp Ltd,,,,,,,",
+            ",,,,,,,,",
+            # Actual column headers
+            "Vch Type,Date,Vch No.,Reference / Invoice No.,Debit,Credit,TDS,Net / Balance",
+            # Sample data rows
+            "Invoice,01-Oct-25,INV/2025/001,INV/2025/001,118000.00,0.00,2000.00,116000.00",
+            "Receipt,10-Oct-25,REC-001,PMT/OCT/01,0.00,118000.00,0.00,0.00",
+            "Invoice,05-Oct-25,INV/2025/002,INV/2025/002,59000.00,0.00,1000.00,58000.00",
+            "Receipt,15-Oct-25,REC-002,PMT/OCT/02,0.00,59000.00,0.00,0.00",
+            "TDS Journal,20-Oct-25,TDS-JNL-01,INV/2025/001,0.00,2000.00,2000.00,0.00",
+            "Credit Note,22-Oct-25,CN-2025-001,INV/2025/003,0.00,5000.00,0.00,5000.00",
+            "Invoice,25-Oct-25,INV/2025/004,INV/2025/004,23600.00,0.00,400.00,23200.00",
+            ",,,Closing Balance,0.00,0.00,,",
+            # Guide rows
+            "# --- COLUMN GUIDE ---,,,,,,,",
+            "# Vch Type: Invoice / Receipt / Payment / TDS Journal / Credit Note / Debit Note,,",
+            "# Vch No.: vendor's own voucher / document number,,",
+            "# Reference / Invoice No.: the invoice number this entry relates to,,",
+            "# Debit / Credit: amounts in separate Dr and Cr columns (or use a single signed Amount column),,",
+            "# TDS: TDS deducted by buyer — shown on Invoice rows or as separate TDS Journal rows,,",
+            "# Supported formats: Tally ledger  Oracle Debtor SOA  Excel  CSV  HTML-XLS,,",
+        ]),
+    ),
+}
+
+
+@app.get("/api/download-template/{file_type}")
+def download_format_template(file_type: str) -> Response:
+    """Return a sample CSV template for the given upload slot (sap | dynamic | vendor)."""
+    entry = _TEMPLATES.get(file_type.lower())
+    if not entry:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown template type '{file_type}'. Use: sap, dynamic, or vendor.",
+        )
+    filename, content = entry
+    return Response(
+        content=content.encode("utf-8-sig"),   # UTF-8 with BOM so Excel opens cleanly
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.api_route("/", methods=["GET", "HEAD"])
+def serve_index() -> FileResponse:
+    index_path = STATIC_DIR / "index.html"
+    if not index_path.exists():
+        raise HTTPException(status_code=404, detail="Frontend index.html not found.")
+    return FileResponse(str(index_path))

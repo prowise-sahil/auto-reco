@@ -1,0 +1,2393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vendor Reconciliation Studio — SAP + Dynamic + Vendor</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-2: #f1f5f9;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --muted: #475569;
+      --subtle: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --green: #15803d;
+      --green-bg: #dcfce7;
+      --amber: #b45309;
+      --amber-bg: #fef3c7;
+      --orange: #c2410c;
+      --orange-bg: #ffedd5;
+      --red: #b91c1c;
+      --red-bg: #fee2e2;
+      --indigo: #4338ca;
+      --indigo-bg: #e0e7ff;
+      --radius: 12px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      color: var(--text);
+      background: var(--bg);
+    }
+
+    .container {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+    }
+
+    /* Top Bar */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #1e40af, #2563eb);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: -0.5px;
+      box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .brand p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* Cards & Controls */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 18px 20px;
+      margin-bottom: 18px;
+    }
+    .section-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin: 0 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    /* Upload Grid */
+    .upload-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 960px) {
+      .upload-grid { grid-template-columns: 1fr; }
+    }
+
+    .dropzone {
+      position: relative;
+      border: 1.5px dashed var(--border-strong);
+      border-radius: 10px;
+      padding: 16px;
+      background: var(--bg);
+      transition: border-color 0.15s, background 0.15s;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .dropzone:hover, .dropzone.dragover {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+    }
+    .dropzone.has-file {
+      border-style: solid;
+      border-color: #16a34a;
+      background: #f0fdf4;
+    }
+    .dropzone.has-warning {
+      border-style: solid;
+      border-color: #d97706;
+      background: #fffbeb;
+    }
+    .dropzone.has-error {
+      border-style: solid;
+      border-color: #dc2626;
+      background: #fef2f2;
+    }
+    .dropzone input[type="file"] {
+      display: none;
+    }
+    .dz-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .dz-step {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--primary);
+    }
+    .dz-badge {
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .dropzone.has-file .dz-badge {
+      background: var(--green-bg);
+      color: var(--green);
+    }
+    .dropzone.has-warning .dz-badge {
+      background: var(--amber-bg);
+      color: var(--amber);
+    }
+    .dropzone.has-error .dz-badge {
+      background: var(--red-bg);
+      color: var(--red);
+    }
+    .dz-status-msg {
+      font-size: 12px;
+      line-height: 1.4;
+      padding: 6px 8px;
+      border-radius: 6px;
+      margin-top: 2px;
+    }
+    .dz-status-msg.ok { background: rgba(22, 163, 74, 0.09); color: #166534; }
+    .dz-status-msg.warn { background: rgba(217, 119, 6, 0.12); color: #92400e; }
+    .dz-status-msg.err { background: rgba(220, 38, 38, 0.1); color: #991b1b; font-weight: 600; }
+    .dz-title {
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .dz-sub {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .dz-file-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 4px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(15, 23, 42, 0.08);
+      font-size: 12px;
+    }
+    .dz-filename {
+      font-weight: 600;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .sap-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 4px;
+    }
+    .sap-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: #e2e8f0;
+      color: var(--text);
+      border-radius: 999px;
+      padding: 2px 8px 2px 10px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .sap-chip button {
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      color: var(--muted);
+      font-weight: 700;
+      padding: 0 2px;
+      line-height: 1;
+    }
+    .sap-chip button:hover { color: var(--red); }
+
+    /* Format Download Strip */
+    .fmt-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: stretch;
+      background: linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%);
+      border: 1px solid #bae6fd;
+      border-radius: 10px;
+      padding: 11px 14px;
+      margin-bottom: 14px;
+    }
+    .fmt-strip-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: #0369a1;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      padding-right: 10px;
+      border-right: 1px solid #bae6fd;
+      margin-right: 4px;
+    }
+    .fmt-btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      flex: 1;
+    }
+    .fmt-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 13px;
+      background: #fff;
+      border: 1px solid #7dd3fc;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #0369a1;
+      cursor: pointer;
+      text-decoration: none;
+      transition: all 0.15s;
+    }
+    .fmt-btn:hover {
+      background: #0369a1;
+      color: #fff;
+      border-color: #0369a1;
+    }
+    .fmt-btn svg {
+      flex-shrink: 0;
+    }
+    .fmt-btn-desc {
+      font-size: 11px;
+      font-weight: 400;
+      color: inherit;
+      opacity: 0.75;
+    }
+    .fmt-strip-hint {
+      font-size: 11px;
+      color: #0369a1;
+      opacity: 0.7;
+      display: flex;
+      align-items: center;
+      margin-left: auto;
+      white-space: nowrap;
+    }
+    @media (max-width: 960px) {
+      .fmt-strip { flex-direction: column; }
+      .fmt-strip-label { border-right: none; border-bottom: 1px solid #bae6fd; padding-bottom: 8px; margin-bottom: 2px; }
+      .fmt-strip-hint { margin-left: 0; }
+    }
+
+    /* Preflight Verification Gate */
+    .preflight-card {
+      border: 1.5px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 14px;
+      margin-top: 12px;
+      margin-bottom: 12px;
+      background: #f8fafc;
+    }
+    .preflight-card.pf-ready { border-color: #16a34a; background: #f0fdf4; }
+    .preflight-card.pf-warn { border-color: #d97706; background: #fffbeb; }
+    .preflight-card.pf-block { border-color: #dc2626; background: #fef2f2; }
+    .pf-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .pf-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+    @media (max-width: 960px) {
+      .pf-grid { grid-template-columns: 1fr; }
+    }
+    .pf-box {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .pf-box h4 {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--primary);
+      margin-bottom: 4px;
+    }
+    .pf-list {
+      margin: 6px 0 0 18px;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    /* Config bar */
+    .config-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 12px;
+      padding: 12px 14px;
+      background: var(--surface-2);
+      border-radius: 10px;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 1160px) {
+      .config-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 640px) {
+      .config-grid { grid-template-columns: 1fr; }
+    }
+    .field label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .field input[type="text"],
+    .field input[type="number"],
+    .field input[type="date"],
+    .field select {
+      width: 100%;
+      padding: 7px 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      font-size: 13px;
+      background: var(--surface);
+      color: var(--text);
+    }
+    .checks-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .check-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      align-items: center;
+    }
+    .check-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 9px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: all 0.15s;
+      text-decoration: none;
+    }
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .btn-primary {
+      background: var(--primary);
+      color: #fff;
+      padding: 10px 22px;
+      font-size: 14px;
+    }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-success {
+      background: #15803d;
+      color: #fff;
+    }
+    .btn-success:hover:not(:disabled) { background: #166534; }
+    .btn-outline {
+      background: var(--surface);
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+    .btn-outline:hover:not(:disabled) { background: var(--surface-2); }
+    .btn-sm {
+      padding: 5px 10px;
+      font-size: 12px;
+      border-radius: 6px;
+    }
+
+    /* Alerts */
+    .alert {
+      padding: 11px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      margin-bottom: 14px;
+      display: none;
+    }
+    .alert.show { display: block; }
+    .alert-error {
+      background: var(--red-bg);
+      color: var(--red);
+      border: 1px solid #fecaca;
+    }
+    .alert-info {
+      background: var(--primary-soft);
+      color: #1e40af;
+      border: 1px solid #bfdbfe;
+    }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    @media (max-width: 1100px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      box-shadow: var(--shadow);
+    }
+    .kpi-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .kpi-val {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+    }
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--subtle);
+      margin-top: 4px;
+    }
+    .kpi.good { border-left: 4px solid #16a34a; }
+    .kpi.warn { border-left: 4px solid #ea580c; }
+    .kpi.info { border-left: 4px solid #2563eb; }
+
+    /* Status Badges */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .pill-green { background: var(--green-bg); color: var(--green); }
+    .pill-amber { background: var(--amber-bg); color: var(--amber); }
+    .pill-orange { background: var(--orange-bg); color: var(--orange); }
+    .pill-red { background: var(--red-bg); color: var(--red); }
+    .pill-indigo { background: var(--indigo-bg); color: var(--indigo); }
+    .pill-gray { background: var(--surface-2); color: var(--muted); }
+
+    /* Bridge & Split Layout */
+    .meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 22px;
+      padding: 10px 14px;
+      background: var(--surface-2);
+      border-radius: 8px;
+      font-size: 13px;
+      margin-bottom: 14px;
+    }
+    .meta-strip strong { color: var(--text); }
+    .meta-strip span { color: var(--muted); }
+
+    /* Tabs */
+    .tabs-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+      margin-bottom: 14px;
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .tab-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 7px 13px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .tab-btn:hover { background: var(--surface-2); color: var(--text); }
+    .tab-btn.active {
+      background: var(--primary-soft);
+      color: var(--primary);
+      border-color: #bfdbfe;
+    }
+    .tab-count {
+      margin-left: 5px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: rgba(15, 23, 42, 0.08);
+    }
+    .tab-btn.active .tab-count {
+      background: rgba(37, 99, 235, 0.16);
+    }
+
+    /* Filter Toolbar */
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .search-input {
+      padding: 7px 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      font-size: 13px;
+      min-width: 260px;
+    }
+    .filter-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .fpill {
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 4px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .fpill.active {
+      background: var(--text);
+      color: #fff;
+      border-color: var(--text);
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      max-height: 580px;
+      overflow-y: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: #f8fafc;
+      color: var(--muted);
+      font-weight: 700;
+      text-align: left;
+      padding: 9px 11px;
+      border-bottom: 1px solid var(--border-strong);
+      white-space: nowrap;
+      font-size: 12px;
+    }
+    td {
+      padding: 8px 11px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    tr:hover td { background: #f8fafc; }
+    .num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .row-clickable { cursor: pointer; }
+    .detail-row td {
+      background: #f8fafc;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border-strong);
+    }
+    .detail-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+    @media (max-width: 800px) {
+      .detail-grid { grid-template-columns: 1fr; }
+    }
+    .detail-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .detail-box h4 {
+      margin: 0 0 8px;
+      font-size: 13px;
+      color: var(--text);
+    }
+    .sub-item {
+      font-size: 12px;
+      padding: 5px 0;
+      border-top: 1px dashed var(--border);
+    }
+    .sub-item:first-of-type { border-top: none; }
+
+    /* Bridge table */
+    .bridge-row-sub td { background: var(--surface-2); font-weight: 700; }
+    .bridge-row-final-ok td { background: var(--green-bg); color: var(--green); font-weight: 700; }
+    .bridge-row-final-bad td { background: var(--red-bg); color: var(--red); font-weight: 700; }
+
+    /* Reco Sheet 2-tier grouped table (matches Reco.csv layout) */
+    .reco-table th, .reco-table td {
+      border-right: 1px solid var(--border);
+      font-size: 12px;
+      padding: 7px 9px;
+    }
+    .reco-table thead tr:first-child th {
+      position: sticky;
+      top: 0;
+      z-index: 4;
+      text-align: center;
+      color: #fff;
+      font-weight: 700;
+      height: 30px;
+    }
+    .reco-table thead tr:nth-child(2) th {
+      position: sticky;
+      top: 30px;
+      z-index: 3;
+      color: #fff;
+      font-weight: 600;
+      font-size: 12px;
+    }
+    .grp-part { background: #1e293b !important; }
+    .grp-aipl { background: #1d4ed8 !important; }
+    .grp-ven  { background: #047857 !important; }
+    .grp-diff { background: #b45309 !important; }
+    .grp-off  { background: #475569 !important; }
+    .grp-reco { background: #334155 !important; }
+    .sticky-1 { position: sticky; left: 0; z-index: 2; background: #fff; min-width: 78px; }
+    .sticky-2 { position: sticky; left: 78px; z-index: 2; background: #fff; min-width: 98px; }
+    .sticky-3 { position: sticky; left: 176px; z-index: 2; background: #fff; min-width: 148px; box-shadow: 2px 0 4px rgba(15,23,42,0.06); }
+    .reco-table thead th.sticky-1,
+    .reco-table thead th.sticky-2,
+    .reco-table thead th.sticky-3 { z-index: 5 !important; }
+    .reco-table tr:hover td.sticky-1,
+    .reco-table tr:hover td.sticky-2,
+    .reco-table tr:hover td.sticky-3 { background: #f8fafc; }
+    .act-nonzero { background: #fef3c7 !important; font-weight: 700; color: #92400e; }
+    .reco-total-row td {
+      background: #e2e8f0 !important;
+      font-weight: 700;
+      border-top: 2px solid var(--border-strong);
+      position: sticky;
+      bottom: 0;
+      z-index: 3;
+    }
+
+    /* Modal / Mapper Drawer */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.52);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      padding: 20px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--surface);
+      border-radius: 14px;
+      width: 100%;
+      max-width: 1080px;
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25);
+      overflow: hidden;
+    }
+    .modal-head {
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .modal-head h2 { margin: 0; font-size: 16px; }
+    .modal-body {
+      padding: 16px 20px;
+      overflow-y: auto;
+      flex: 1;
+    }
+    .modal-foot {
+      padding: 12px 20px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      background: var(--bg);
+    }
+    .map-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .hdr-row-highlight td {
+      background: #dbeafe !important;
+      font-weight: 700;
+    }
+    .hidden { display: none !important; }
+    .pos { color: #15803d; }
+    .neg { color: #b91c1c; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <div class="brand">
+        <div class="brand-icon">VR</div>
+        <div>
+          <h1>Vendor Reconciliation Studio</h1>
+          <p>Combine SAP + Dynamic ERP, eliminate <code>UK</code> &amp; <code>Not-consider</code> duplicates, adaptively parse any Vendor ledger &amp; reconcile accurately.</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn btn-outline hidden" id="btnDownloadCsv" type="button">Download Combined CSV</button>
+        <button class="btn btn-outline hidden" id="btnDownloadRecoCsv" type="button">Download Reco CSV (.csv)</button>
+        <button class="btn btn-success hidden" id="btnDownloadExcel" type="button">Download Reco Excel (.xlsx)</button>
+        <button class="btn btn-outline" id="btnReset" type="button">Reset</button>
+      </div>
+    </div>
+
+    <div class="alert alert-error" id="errorAlert"></div>
+    <div class="alert alert-info" id="infoAlert"></div>
+
+    <!-- Step 1: Upload & Configuration -->
+    <div class="card">
+      <div class="section-title">
+        <span>1. Upload Ledgers &amp; Configure Rules</span>
+        <span id="runTiming" style="font-size: 12px; font-weight: 500; color: var(--subtle);"></span>
+      </div>
+
+      <!-- Format Download Templates strip -->
+      <div class="fmt-strip">
+        <div class="fmt-strip-label">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
+          </svg>
+          Download Format
+        </div>
+        <div class="fmt-btn-group">
+          <a class="fmt-btn" href="/api/download-template/sap" download>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            SAP Template
+            <span class="fmt-btn-desc">· RE / KZ / AB / UK rows</span>
+          </a>
+          <a class="fmt-btn" href="/api/download-template/dynamic" download>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            Dynamic / NAV Template
+            <span class="fmt-btn-desc">· Invoice / Payment / JV rows</span>
+          </a>
+          <a class="fmt-btn" href="/api/download-template/vendor" download>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            Vendor Statement Template
+            <span class="fmt-btn-desc">· Tally / Oracle SOA style</span>
+          </a>
+        </div>
+        <div class="fmt-strip-hint">📄 CSV · opens in Excel</div>
+      </div>
+
+      <div class="upload-grid">
+        <!-- SAP File(s) -->        <div class="dropzone" id="dzSap">
+          <input type="file" id="fileSap" accept=".csv,.xlsx,.xlsm,.xls,.tsv" multiple />
+          <div class="dz-head">
+            <span class="dz-step">File 1 &bull; SAP (1 or More)</span>
+            <span class="dz-badge" id="badgeSap">Required</span>
+          </div>
+          <div class="dz-title">SAP Vendor Line Items</div>
+          <div class="dz-sub">Supports multi-file upload (e.g. Goa + UP). Auto-dedupes overlaps and filters <code>UK</code>, <code>AB</code> &amp; <code>Not consider</code>.</div>
+          <div class="dz-file-row hidden" id="rowSap">
+            <span class="dz-filename" id="nameSap"></span>
+            <button type="button" class="btn btn-outline btn-sm" onclick="clearFile(event, 'sap')">Clear All</button>
+          </div>
+          <div class="sap-chips hidden" id="sapFileChips"></div>
+          <div class="dz-status-msg hidden" id="statusSap"></div>
+        </div>
+
+        <!-- Dynamic File -->
+        <div class="dropzone" id="dzDyn">
+          <input type="file" id="fileDyn" accept=".csv,.xlsx,.xlsm,.xls,.tsv" />
+          <div class="dz-head">
+            <span class="dz-step">File 2 &bull; Dynamic</span>
+            <span class="dz-badge" id="badgeDyn">Optional / Legacy ERP</span>
+          </div>
+          <div class="dz-title">Microsoft Dynamics Export</div>
+          <div class="dz-sub">Supports <code>.xlsx</code>, <code>.csv</code>, <code>.xls</code>. Auto-detects named or unnamed (e.g. <code>Column1</code>) TDS columns &amp; JVs.</div>
+          <div class="dz-file-row hidden" id="rowDyn">
+            <span class="dz-filename" id="nameDyn"></span>
+            <button type="button" class="btn btn-outline btn-sm" onclick="clearFile(event, 'dyn')">Clear</button>
+          </div>
+          <div class="dz-status-msg hidden" id="statusDyn"></div>
+        </div>
+
+        <!-- Vendor File -->
+        <div class="dropzone" id="dzVen">
+          <input type="file" id="fileVen" accept=".csv,.xlsx,.xlsm,.xls,.tsv,.pdf,.txt" />
+          <div class="dz-head">
+            <span class="dz-step">File 3 &bull; Vendor</span>
+            <span class="dz-badge" id="badgeVen">Required</span>
+          </div>
+          <div class="dz-title">Vendor Statement / Tally Ledger</div>
+          <div class="dz-sub">Any format: Tally, Oracle Debtor SOA, Excel, CSV, HTML-XLS, or PDF. Verified before Reco.</div>
+          <div class="dz-file-row hidden" id="rowVen">
+            <span class="dz-filename" id="nameVen"></span>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-outline btn-sm" onclick="openMapper(event)">Inspect / Map</button>
+              <button type="button" class="btn btn-outline btn-sm" onclick="clearFile(event, 'ven')">Clear</button>
+            </div>
+          </div>
+          <div class="dz-status-msg hidden" id="statusVen"></div>
+        </div>
+      </div>
+
+      <div class="config-grid">
+        <div class="field">
+          <label for="cfgExclDocTypes">SAP Duplicate Doc Type Filter</label>
+          <input type="text" id="cfgExclDocTypes" value="UK" placeholder="e.g. UK" />
+        </div>
+        <div class="field">
+          <label for="cfgExclCol">SAP Filter Column (blank = auto)</label>
+          <input type="text" id="cfgExclCol" value="For IT" placeholder="Auto-detect For IT" />
+        </div>
+        <div class="field">
+          <label for="cfgExclVals">SAP Exclude Values (comma-sep)</label>
+          <input type="text" id="cfgExclVals" value="not consider, not-consider" />
+        </div>
+        <div class="field">
+          <label for="cfgCutoff">Vendor Cutoff Date (blank = auto)</label>
+          <input type="date" id="cfgCutoff" />
+        </div>
+        <div class="field">
+          <label for="cfgPayTol">Payment Date Tolerance (Days)</label>
+          <input type="number" id="cfgPayTol" value="15" min="0" max="90" />
+        </div>
+        <div class="field">
+          <label for="cfgRoundTol">Round-Off Tolerance (INR)</label>
+          <input type="number" id="cfgRoundTol" value="5.00" min="0" step="0.5" />
+        </div>
+      </div>
+
+      <div class="checks-row">
+        <div class="check-group">
+          <label class="check-item"><input type="checkbox" id="cfgExcludeAb" checked /> Exclude SAP Clearing / Rounding Docs (AB)</label>
+          <label class="check-item"><input type="checkbox" id="cfgUseCutoff" checked /> Isolate Post-Period Entries (after vendor period end)</label>
+          <label class="check-item"><input type="checkbox" id="cfgFuzzy" checked /> Fuzzy Invoice Ref &amp; Cross-File Dedupe</label>
+          <label class="check-item"><input type="checkbox" id="cfgContra" checked /> Auto-Group Internal Contras (Net 0.00)</label>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;">
+          <button class="btn btn-outline" id="btnInspectVendor" type="button" disabled>Format &amp; Doc Type Mapper</button>
+          <button class="btn btn-outline" id="btnPreflight" type="button" disabled>1. Verify Files (Preflight)</button>
+          <button class="btn btn-primary" id="btnReconcile" type="button" disabled>2. Confirm &amp; Run Reco</button>
+        </div>
+      </div>
+
+      <!-- Stage-1 Semantic Verification Gate Summary -->
+      <div class="preflight-card hidden" id="preflightCard">
+        <div class="pf-head">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <strong style="font-size:14px;">Stage 1 &bull; Semantic Preflight Verification</strong>
+            <span class="pill pill-gray" id="pfStatusBadge">Pending</span>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;" id="pfProfileBar"></div>
+        </div>
+        <div class="pf-grid" id="pfSummaryGrid"></div>
+        <div id="pfDocTypesBar" style="margin-bottom:8px;"></div>
+        <div id="pfIssuesWrap"></div>
+      </div>
+    </div>
+
+    <!-- Step 2: Results Dashboard -->
+    <div id="resultsSection" class="hidden">
+      <div class="meta-strip" id="metaStrip"></div>
+
+      <div class="kpi-grid" id="kpiGrid"></div>
+
+      <!-- Interactive Workspace Tabs (Primary = Reco Sheet matching Reco.csv) -->
+      <div class="card">
+        <div class="tabs-bar">
+          <div class="tabs" id="tabsContainer">
+            <button class="tab-btn active" data-tab="reco_sheet">Reco Sheet <span class="tab-count" id="cntRecoSheet">0</span></button>
+            <button class="tab-btn" data-tab="discrepancies">Action Items &amp; Diffs <span class="tab-count" id="cntDisc">0</span></button>
+            <button class="tab-btn" data-tab="all">All Match Groups <span class="tab-count" id="cntAll">0</span></button>
+            <button class="tab-btn" data-tab="combined">Combined Our Books <span class="tab-count" id="cntComb">0</span></button>
+            <button class="tab-btn" data-tab="excluded">Excluded Duplicates <span class="tab-count" id="cntExcl">0</span></button>
+            <button class="tab-btn" data-tab="vendor">Vendor Parsed Ledger <span class="tab-count" id="cntVen">0</span></button>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <label class="check-item hidden" id="lblActiveRecoCols" style="font-size:12px;">
+              <input type="checkbox" id="chkActiveRecoCols" /> Hide zero-only Reco columns
+            </label>
+            <button class="btn btn-outline btn-sm" id="btnOpenMapperFromResults" type="button">Adjust Vendor Mapping</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <input type="text" class="search-input" id="searchInput" placeholder="Search invoice ref, voucher type, remarks, amount..." />
+          <div class="filter-pills" id="statusFilterPills"></div>
+        </div>
+
+        <div class="table-wrap">
+          <table id="mainTable">
+            <thead id="mainThead"></thead>
+            <tbody id="mainTbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Reconciliation Audit Bridge -->
+      <div class="card">
+        <div class="section-title">
+          <span>Reconciliation Audit Bridge (Our Combined Books &rarr; Vendor Closing Balance)</span>
+          <span id="bridgeBadge"></span>
+        </div>
+        <div class="table-wrap" style="max-height: 420px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Bridge Step</th>
+                <th class="num">Amount (INR)</th>
+                <th>Details / Audit Note</th>
+              </tr>
+            </thead>
+            <tbody id="bridgeBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Vendor Format Inspector & Column Mapper Modal -->
+  <div class="modal-backdrop" id="mapperModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>Vendor Statement Format Inspector, Doc Types &amp; Column Mapper</h2>
+        <button class="btn btn-outline btn-sm" type="button" onclick="closeMapper()">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="alert alert-info show" style="margin-bottom:12px;">
+          Configure Header Row, Sign Orientation, Columns, and how each Vendor <strong>Document Type</strong> maps to Reco categories. Save reusable format profiles for one-click runs next month.
+        </div>
+        <div class="map-grid">
+          <div class="field">
+            <label for="mapSheet">Excel Sheet</label>
+            <select id="mapSheet"></select>
+          </div>
+          <div class="field">
+            <label for="mapHeaderRow">Header Row # (1-based)</label>
+            <input type="number" id="mapHeaderRow" min="1" max="200" />
+          </div>
+          <div class="field">
+            <label for="mapSignMode">Sign Orientation</label>
+            <select id="mapSignMode">
+              <option value="auto">Auto-Detect</option>
+              <option value="vendor_ar">Vendor AR (Sales/Inv=Dr, Receipt/CN=Cr)</option>
+              <option value="our_ap">AP Mirror (Invoice=Cr, Payment=Dr)</option>
+            </select>
+          </div>
+          <div class="field" style="display:flex;align-items:flex-end;">
+            <button type="button" class="btn btn-outline" style="width:100%;" onclick="refreshVendorPreview()">Reload Preview</button>
+          </div>
+        </div>
+
+        <div class="map-grid" id="colMapSelects"></div>
+
+        <div id="docTypeMapWrap" style="margin:10px 0;">
+          <div style="font-size:13px;font-weight:700;margin-bottom:6px;">Document Type &rarr; Canonical Category Mapping</div>
+          <div class="table-wrap" style="max-height:190px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Raw Document Type</th>
+                  <th class="num">Count</th>
+                  <th class="num">Total Dr</th>
+                  <th class="num">Total Cr</th>
+                  <th>Canonical Reco Role</th>
+                </tr>
+              </thead>
+              <tbody id="docTypeMapRows"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:8px;align-items:center;margin:10px 0;flex-wrap:wrap;">
+          <input type="text" id="profileLabelInput" placeholder="Format profile name (e.g. SIS Oracle Debtor SOA)" style="flex:1;min-width:220px;padding:7px 10px;border:1px solid var(--border-strong);border-radius:7px;font-size:12px;" />
+          <button type="button" class="btn btn-outline btn-sm" onclick="saveCurrentProfile()">Save Mapping Profile</button>
+          <span id="profileSaveNote" style="font-size:12px;color:var(--green);"></span>
+        </div>
+
+        <div style="font-size:13px;font-weight:700;margin:8px 0;">Raw File Preview (Blue row = detected Header Row)</div>
+        <div class="table-wrap" style="max-height:220px;">
+          <table id="rawPreviewTable"></table>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-outline" onclick="closeMapper()">Cancel</button>
+        <button type="button" class="btn btn-primary" onclick="applyMapperAndRun()">Apply Mapping &amp; Re-Verify</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      files: { sap: [], dyn: null, ven: null },
+      validity: { sap: null, dyn: true, ven: null },
+      vendorOverride: { sheet_name: null, header_row: null, column_map: null, sign_mode: "auto", doc_type_overrides: {} },
+      preflight: null,
+      lastInspect: null,
+      lastResult: null,
+      activeTab: "reco_sheet",
+      statusFilter: "ALL",
+      search: "",
+      expandedGroupId: null,
+    };
+
+    const SLOT_META = {
+      sap: { dz: "dzSap", inp: "fileSap", row: "rowSap", name: "nameSap", badge: "badgeSap", status: "statusSap", defBadge: "Required", apiRole: "sap" },
+      dyn: { dz: "dzDyn", inp: "fileDyn", row: "rowDyn", name: "nameDyn", badge: "badgeDyn", status: "statusDyn", defBadge: "Optional / Legacy ERP", apiRole: "dynamic" },
+      ven: { dz: "dzVen", inp: "fileVen", row: "rowVen", name: "nameVen", badge: "badgeVen", status: "statusVen", defBadge: "Required", apiRole: "vendor" },
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function escHtml(val) {
+      if (val === null || val === undefined) return "";
+      return String(val)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function fmtNum(n) {
+      if (n === null || n === undefined || Number.isNaN(Number(n))) return "-";
+      const num = Number(n);
+      const abs = Math.abs(num).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      return num < 0 ? `-${abs}` : abs;
+    }
+
+    function numClass(n) {
+      const v = Number(n || 0);
+      if (v > 0.005) return "pos";
+      if (v < -0.005) return "neg";
+      return "";
+    }
+
+    function statusPill(status) {
+      const cls =
+        status === "Matched" || status === "Matched (TDS Rectified)" || status === "Matched (Grouped Batch)"
+          ? "pill-green"
+          : status === "Matched (Round-Off)"
+          ? "pill-amber"
+          : status === "Matched (Payment TDS Diff)"
+          ? "pill-orange"
+          : status === "Post-Period (After Cutoff)"
+          ? "pill-indigo"
+          : status === "Internal Contra (Net ₹0)"
+          ? "pill-gray"
+          : "pill-red";
+      return `<span class="pill ${cls}">${escHtml(status)}</span>`;
+    }
+
+    function showError(msg) {
+      const el = $("errorAlert");
+      if (!msg) { el.classList.remove("show"); el.textContent = ""; return; }
+      el.textContent = msg;
+      el.classList.add("show");
+    }
+
+    function showInfo(msg) {
+      const el = $("infoAlert");
+      if (!msg) { el.classList.remove("show"); el.textContent = ""; return; }
+      el.textContent = msg;
+      el.classList.add("show");
+    }
+
+    function setSlotState(key, mode, badgeText, msgHtml = "") {
+      const m = SLOT_META[key];
+      const dz = $(m.dz);
+      const st = $(m.status);
+      dz.classList.remove("has-file", "has-warning", "has-error");
+      if (mode === "ok") dz.classList.add("has-file");
+      else if (mode === "warn") dz.classList.add("has-warning");
+      else if (mode === "err") dz.classList.add("has-error");
+
+      $(m.badge).textContent = badgeText;
+      if (msgHtml) {
+        st.innerHTML = msgHtml;
+        st.className = `dz-status-msg ${mode === "err" ? "err" : mode === "warn" ? "warn" : "ok"}`;
+        st.classList.remove("hidden");
+      } else {
+        st.innerHTML = "";
+        st.classList.add("hidden");
+      }
+    }
+
+    function renderSapChips() {
+      const files = state.files.sap || [];
+      const wrap = $("sapFileChips");
+      if (!files.length) {
+        wrap.innerHTML = "";
+        wrap.classList.add("hidden");
+        $("rowSap").classList.add("hidden");
+        return;
+      }
+      $("rowSap").classList.remove("hidden");
+      const totalKb = (files.reduce((a, f) => a + f.size, 0) / 1024).toFixed(1);
+      $("nameSap").textContent = files.length === 1
+        ? `${files[0].name} (${totalKb} KB)`
+        : `${files.length} SAP files (${totalKb} KB total)`;
+      wrap.classList.remove("hidden");
+      wrap.innerHTML = files
+        .map(
+          (f, i) => `<span class="sap-chip">${escHtml(f.name)}<button type="button" title="Remove file" onclick="removeSapFile(event, ${i})">&times;</button></span>`
+        )
+        .join("");
+    }
+
+    window.removeSapFile = function (event, idx) {
+      event.stopPropagation();
+      state.files.sap.splice(idx, 1);
+      state.preflight = null;
+      renderPreflight(null);
+      renderSapChips();
+      validateSlot("sap");
+    };
+
+    async function validateSlot(key) {
+      const isSap = key === "sap";
+      const hasFile = isSap ? state.files.sap.length > 0 : Boolean(state.files[key]);
+      if (!hasFile) {
+        state.validity[key] = key === "dyn" ? true : null;
+        state.preflight = null;
+        renderPreflight(null);
+        updateActionButtons();
+        return true;
+      }
+      const m = SLOT_META[key];
+      state.validity[key] = null;
+      state.preflight = null;
+      setSlotState(key, "neutral", "Checking...", "Validating required columns and data...");
+      updateActionButtons();
+
+      try {
+        const fd = new FormData();
+        fd.append("role", m.apiRole);
+        if (isSap) {
+          state.files.sap.forEach((f) => fd.append("file", f));
+        } else {
+          fd.append("file", state.files[key]);
+        }
+        fd.append("config_json", JSON.stringify(buildConfig()));
+
+        const res = await fetch("/api/validate-file", { method: "POST", body: fd });
+        const info = await res.json();
+        if (!res.ok || !info.valid) {
+          const detail = info.detail || "File failed essential validation.";
+          state.validity[key] = false;
+          setSlotState(key, "err", "Invalid File", escHtml(detail));
+          showError(detail);
+          renderPreflight(null);
+          updateActionButtons();
+          return false;
+        }
+
+        state.validity[key] = true;
+        const warns = info.warnings || [];
+        const msgParts = [`<div>${escHtml(info.summary)}</div>`];
+        if (warns.length) {
+          msgParts.push(`<div style="margin-top:4px;">&#9888; ${warns.map(escHtml).join(" ")}</div>`);
+        }
+        setSlotState(
+          key,
+          warns.length ? "warn" : "ok",
+          warns.length ? "Ready (Check Warning)" : "Ready",
+          msgParts.join("")
+        );
+        if (
+          state.validity.sap !== false &&
+          state.validity.dyn !== false &&
+          state.validity.ven !== false
+        ) {
+          showError("");
+        }
+        updateActionButtons();
+
+        if (allUploadsStructurallyValid()) {
+          await runPreflightVerification();
+        }
+        return true;
+      } catch (err) {
+        state.validity[key] = false;
+        const msg = err.message || "Validation request failed.";
+        setSlotState(key, "err", "Invalid File", escHtml(msg));
+        showError(msg);
+        renderPreflight(null);
+        updateActionButtons();
+        return false;
+      }
+    }
+
+    function allUploadsStructurallyValid() {
+      return (
+        state.files.sap.length > 0 &&
+        Boolean(state.files.ven) &&
+        state.validity.sap === true &&
+        state.validity.ven === true &&
+        (!state.files.dyn || state.validity.dyn === true)
+      );
+    }
+
+    function setupDropzone(key) {
+      const m = SLOT_META[key];
+      const dz = $(m.dz);
+      const inp = $(m.inp);
+
+      dz.addEventListener("click", (e) => {
+        if (e.target.tagName === "BUTTON") return;
+        inp.click();
+      });
+      dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("dragover"); });
+      dz.addEventListener("dragleave", () => dz.classList.remove("dragover"));
+      dz.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dz.classList.remove("dragover");
+        if (e.dataTransfer.files && e.dataTransfer.files.length) {
+          assignFiles(key, Array.from(e.dataTransfer.files));
+        }
+      });
+      inp.addEventListener("change", () => {
+        if (inp.files && inp.files.length) {
+          assignFiles(key, Array.from(inp.files));
+          inp.value = "";
+        }
+      });
+
+      function assignFiles(k, fileList) {
+        if (k === "sap") {
+          for (const f of fileList) {
+            if (!state.files.sap.some((x) => x.name === f.name && x.size === f.size)) {
+              state.files.sap.push(f);
+            }
+          }
+          renderSapChips();
+        } else {
+          const file = fileList[0];
+          state.files[k] = file;
+          $(m.row).classList.remove("hidden");
+          $(m.name).textContent = `${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+          if (k === "ven") {
+            state.vendorOverride = { sheet_name: null, header_row: null, column_map: null, sign_mode: "auto", doc_type_overrides: {} };
+            state.lastInspect = null;
+          }
+        }
+        state.preflight = null;
+        validateSlot(k);
+      }
+    }
+
+    window.clearFile = function (event, key) {
+      event.stopPropagation();
+      const m = SLOT_META[key];
+      state.files[key] = key === "sap" ? [] : null;
+      state.validity[key] = key === "dyn" ? true : null;
+      state.preflight = null;
+      renderPreflight(null);
+      $(m.inp).value = "";
+      $(m.row).classList.add("hidden");
+      if (key === "sap") renderSapChips();
+      setSlotState(key, "neutral", m.defBadge, "");
+      if (key === "ven") {
+        state.vendorOverride = { sheet_name: null, header_row: null, column_map: null, sign_mode: "auto", doc_type_overrides: {} };
+        state.lastInspect = null;
+      }
+      if (
+        state.validity.sap !== false &&
+        state.validity.dyn !== false &&
+        state.validity.ven !== false
+      ) {
+        showError("");
+      }
+      updateActionButtons();
+    };
+
+    function updateActionButtons() {
+      $("btnInspectVendor").disabled = !state.files.ven;
+      const canVerify = allUploadsStructurallyValid();
+      $("btnPreflight").disabled = !canVerify;
+      $("btnReconcile").disabled = !(canVerify && state.preflight && state.preflight.ready_to_reconcile);
+    }
+
+    setupDropzone("sap");
+    setupDropzone("dyn");
+    setupDropzone("ven");
+
+    function buildConfig() {
+      const parseCsvList = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
+      const useCutoff = $("cfgUseCutoff").checked;
+      const manualCutoff = $("cfgCutoff").value.trim();
+      let cutoffVal = null;
+      if (!useCutoff) cutoffVal = "";
+      else if (manualCutoff) cutoffVal = manualCutoff;
+
+      return {
+        exclude_doc_types: parseCsvList($("cfgExclDocTypes").value),
+        exclude_filter_col: $("cfgExclCol").value.trim() || null,
+        exclude_filter_values: parseCsvList($("cfgExclVals").value),
+        exclude_clearing_ab: $("cfgExcludeAb").checked,
+        dedupe_sap_duplicates: $("cfgFuzzy").checked,
+        dedupe_cross_file_exact: $("cfgFuzzy").checked,
+        vendor_sheet_name: state.vendorOverride.sheet_name,
+        vendor_header_row: state.vendorOverride.header_row,
+        vendor_column_map: state.vendorOverride.column_map,
+        vendor_sign_mode: state.vendorOverride.sign_mode || "auto",
+        vendor_doc_type_overrides: state.vendorOverride.doc_type_overrides || {},
+        use_cutoff: useCutoff,
+        cutoff_date: cutoffVal,
+        payment_date_tolerance_days: Number($("cfgPayTol").value || 15),
+        roundoff_tolerance: Number($("cfgRoundTol").value || 5),
+        enable_fuzzy_ref: $("cfgFuzzy").checked,
+        enable_contra_detection: $("cfgContra").checked,
+      };
+    }
+
+    function renderPreflight(pf) {
+      const card = $("preflightCard");
+      if (!pf) {
+        card.classList.add("hidden");
+        card.classList.remove("pf-ready", "pf-warn", "pf-block");
+        return;
+      }
+      card.classList.remove("hidden", "pf-ready", "pf-warn", "pf-block");
+      const hasBlocks = pf.blocking_issues && pf.blocking_issues.length > 0;
+      const hasReviews = pf.review_items && pf.review_items.length > 0;
+
+      if (hasBlocks) {
+        card.classList.add("pf-block");
+        $("pfStatusBadge").className = "pill pill-red";
+        $("pfStatusBadge").textContent = "Blocked — Fix Issues Before Reco";
+      } else if (hasReviews) {
+        card.classList.add("pf-warn");
+        $("pfStatusBadge").className = "pill pill-amber";
+        $("pfStatusBadge").textContent = "Verified with Notices — Ready";
+      } else {
+        card.classList.add("pf-ready");
+        $("pfStatusBadge").className = "pill pill-green";
+        $("pfStatusBadge").textContent = "All Checks Passed — Ready to Reconcile";
+      }
+
+      const mp = pf.matched_profile;
+      $("pfProfileBar").innerHTML = mp
+        ? `<span class="pill pill-indigo">Saved Profile Found: ${escHtml(mp.label)}</span>
+           <button type="button" class="btn btn-outline btn-sm" onclick="applySavedProfile()">Apply Profile</button>`
+        : `<button type="button" class="btn btn-outline btn-sm" onclick="openMapper(event)">Review / Override Mapping</button>`;
+
+      const sc = pf.sap_check;
+      const dc = pf.dynamic_check;
+      const vc = pf.vendor_check;
+      const balStr = vc.balance_check_ok === true
+        ? `<span class="pos">PASS (0.00 diff)</span>`
+        : vc.balance_check_ok === false
+        ? `<span class="neg">Diff ${fmtNum(vc.balance_check_diff)}</span>`
+        : "No Closing Bal";
+
+      $("pfSummaryGrid").innerHTML = `
+        <div class="pf-box">
+          <h4>SAP (${sc.files.length} file${sc.files.length > 1 ? "s" : ""})</h4>
+          <div>Raw: <strong>${sc.raw_count}</strong> &bull; Active: <strong>${sc.kept_count}</strong></div>
+          <div>Excluded: UK <strong>${sc.uk_count}</strong>, AB <strong>${sc.ab_count}</strong>, Cross-SAP Dupes <strong>${sc.cross_sap_dupe_count}</strong></div>
+          <div>SAP Net: <strong class="mono">${fmtNum(sc.kept_total)}</strong></div>
+        </div>
+        <div class="pf-box">
+          <h4>Dynamic ERP</h4>
+          ${dc.present
+            ? `<div>Rows: <strong>${dc.count}</strong> &bull; Blank/JV: <strong>${dc.blank_jv_count}</strong></div>
+               <div>TDS Col: <strong>${escHtml(dc.tds_column || "None")}</strong> (${fmtNum(dc.tds_total)})</div>
+               <div>Dynamic Net: <strong class="mono">${fmtNum(dc.total)}</strong></div>`
+            : `<div style="color:var(--subtle);">Not uploaded (SAP-only reconciliation)</div>`}
+        </div>
+        <div class="pf-box">
+          <h4>Vendor (${escHtml(vc.vendor_name || vc.filename)})</h4>
+          <div>Rows: <strong>${vc.count}</strong> &bull; Sign: <code>${escHtml(vc.sign_mode)}</code> ${vc.sign_polarity_ok ? "&#10004;" : "&#10060;"}</div>
+          <div>Closing Check: <strong>${balStr}</strong></div>
+          <div>Inv Overlap: <strong>${vc.direct_invoice_key_overlap}</strong> / ${vc.our_unique_invoice_keys} keys (${vc.invoice_ref_coverage_pct}% mapped)</div>
+        </div>
+      `;
+
+      const dtb = pf.doc_type_breakdown || [];
+      $("pfDocTypesBar").innerHTML = dtb.length
+        ? `<div style="font-size:12px;color:var(--muted);"><strong>Vendor Document Types:</strong> ${dtb
+            .map((d) => `<span class="pill pill-gray" style="margin-right:4px;">${escHtml(d.vch_type)} (${d.count}) &rarr; ${escHtml(d.category)}</span>`)
+            .join("")}</div>`
+        : "";
+
+      const parts = [];
+      if (hasBlocks) {
+        parts.push(`<div style="color:#991b1b;font-weight:700;font-size:12px;">Blocking Issues:</div><ul class="pf-list" style="color:#991b1b;">${pf.blocking_issues.map((x) => `<li>${escHtml(x)}</li>`).join("")}</ul>`);
+      }
+      if (hasReviews) {
+        parts.push(`<div style="color:#92400e;font-weight:700;font-size:12px;margin-top:4px;">Preflight Notices:</div><ul class="pf-list" style="color:#92400e;">${pf.review_items.map((x) => `<li>${escHtml(x)}</li>`).join("")}</ul>`);
+      }
+      $("pfIssuesWrap").innerHTML = parts.join("");
+    }
+
+    async function runPreflightVerification() {
+      if (!allUploadsStructurallyValid()) return false;
+      const btn = $("btnPreflight");
+      btn.disabled = true;
+      btn.textContent = "Verifying...";
+      try {
+        const fd = new FormData();
+        state.files.sap.forEach((f) => fd.append("sap_file", f));
+        if (state.files.dyn) fd.append("dynamic_file", state.files.dyn);
+        fd.append("vendor_file", state.files.ven);
+        fd.append("config_json", JSON.stringify(buildConfig()));
+
+        const res = await fetch("/api/preflight", { method: "POST", body: fd });
+        const pf = await res.json();
+        if (!res.ok) throw new Error(pf.detail || "Preflight verification failed");
+        state.preflight = pf;
+        renderPreflight(pf);
+        updateActionButtons();
+        return pf.ready_to_reconcile;
+      } catch (err) {
+        showError(err.message || "Preflight verification error.");
+        state.preflight = null;
+        renderPreflight(null);
+        updateActionButtons();
+        return false;
+      } finally {
+        btn.textContent = "1. Verify Files (Preflight)";
+        updateActionButtons();
+      }
+    }
+
+    window.applySavedProfile = async function () {
+      const mp = state.preflight?.matched_profile || state.lastInspect?.matched_profile;
+      if (!mp) return;
+      state.vendorOverride = {
+        sheet_name: mp.sheet_name || null,
+        header_row: mp.header_row || null,
+        column_map: mp.column_map || null,
+        sign_mode: mp.sign_mode || "auto",
+        doc_type_overrides: mp.doc_type_overrides || {},
+      };
+      showInfo(`Applied saved format profile "${mp.label}". Re-verifying...`);
+      await validateSlot("ven");
+    };
+
+    async function runReconciliation() {
+      if (!state.files.sap.length || !state.files.ven) return;
+      if (!state.preflight) {
+        const ok = await runPreflightVerification();
+        if (!ok) return;
+      }
+      if (!state.preflight?.ready_to_reconcile) {
+        showError("Fix blocking preflight verification issues before reconciling.");
+        return;
+      }
+      showError("");
+      showInfo("");
+      const btn = $("btnReconcile");
+      btn.disabled = true;
+      btn.textContent = "Reconciling...";
+      const t0 = performance.now();
+
+      try {
+        const fd = new FormData();
+        state.files.sap.forEach((f) => fd.append("sap_file", f));
+        if (state.files.dyn) fd.append("dynamic_file", state.files.dyn);
+        fd.append("vendor_file", state.files.ven);
+        fd.append("config_json", JSON.stringify(buildConfig()));
+
+        const res = await fetch("/api/reconcile", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Reconciliation failed");
+
+        state.lastResult = data;
+        state.expandedGroupId = null;
+        const ms = Math.round(performance.now() - t0);
+        $("runTiming").textContent = `Completed in ${ms} ms`;
+
+        renderResults(data);
+      } catch (err) {
+        showError(err.message || "Unexpected error while reconciling.");
+      } finally {
+        btn.textContent = "2. Confirm & Run Reco";
+        updateActionButtons();
+      }
+    }
+
+    function fmtBlank(n) {
+      const v = Number(n || 0);
+      return Math.abs(v) <= 0.005 ? "" : fmtNum(v);
+    }
+
+    function renderResults(data) {
+      $("resultsSection").classList.remove("hidden");
+      $("btnDownloadExcel").classList.remove("hidden");
+      $("btnDownloadRecoCsv").classList.remove("hidden");
+      $("btnDownloadCsv").classList.remove("hidden");
+
+      const cs = data.combine_summary;
+      const vs = data.vendor_info.summary;
+      const vm = data.vendor_info.metadata;
+      const rs = data.reco_summary;
+      const rsh = data.reco_sheet;
+
+      const vendorLabel = vm.vendor_name || (cs.vendor_names[0] || "Vendor");
+      const balCheckBadge =
+        vs.balance_check_ok === true
+          ? `<span class="pill pill-green">Self-Check PASS (0.00 diff)</span>`
+          : vs.balance_check_ok === false
+          ? `<span class="pill pill-amber">Self-Check Diff: ${fmtNum(vs.balance_check_diff)}</span>`
+          : `<span class="pill pill-gray">No Footer Balance Row</span>`;
+
+      $("metaStrip").innerHTML = `
+        <div><strong>Vendor:</strong> <span>${escHtml(vendorLabel)} (${escHtml(rsh.vendor_label)})</span></div>
+        <div><strong>Party:</strong> <span>${escHtml(vm.party_name || "-")} (${escHtml(rsh.our_label)})</span></div>
+        <div><strong>Vendor Period:</strong> <span>${escHtml(vm.period_text || `${vm.effective_period_start} to ${vm.effective_period_end}`)}</span></div>
+        <div><strong>Active Cutoff:</strong> <span>${escHtml(data.cutoff_date || "Disabled")}</span></div>
+        <div><strong>Vendor Format:</strong> <span>${escHtml(data.vendor_info.format.toUpperCase())} &bull; Header Row ${data.vendor_info.header_row} &bull; ${escHtml(data.vendor_info.sign_mode)}</span></div>
+        <div>${balCheckBadge}</div>
+      `;
+
+      const varOk = Math.abs(rs.unexplained_variance) <= 0.01 && Math.abs(rsh.variance_check) <= 0.01;
+      const tot = rsh.totals;
+      $("kpiGrid").innerHTML = `
+        <div class="kpi info">
+          <div class="kpi-label">As Per ${escHtml(rsh.our_label)} Net</div>
+          <div class="kpi-val ${numClass(-tot.our_net)}">${fmtNum(tot.our_net)}</div>
+          <div class="kpi-sub">Inv ${fmtNum(tot.our_inv)} | Pay ${fmtNum(tot.our_pay)} | TDS ${fmtNum(tot.our_tds)}</div>
+        </div>
+        <div class="kpi info">
+          <div class="kpi-label">As per ${escHtml(rsh.vendor_label)} Net</div>
+          <div class="kpi-val">${fmtNum(tot.ven_net)}</div>
+          <div class="kpi-sub">Inv ${fmtNum(tot.ven_inv)} | Pay ${fmtNum(tot.ven_pay)} | TDS ${fmtNum(tot.ven_tds)}</div>
+        </div>
+        <div class="kpi ${varOk ? "good" : "warn"}">
+          <div class="kpi-label">Net Difference &amp; Action Sum</div>
+          <div class="kpi-val">${fmtNum(tot.diff_net)}</div>
+          <div class="kpi-sub">Reco Action Sum: ${fmtNum(rsh.action_grand_total)} &bull; Unexplained: ${fmtNum(rsh.variance_check)}</div>
+        </div>
+        <div class="kpi ${rs.match_rate_pct >= 95 ? "good" : "warn"}">
+          <div class="kpi-label">In-Period Match Rate</div>
+          <div class="kpi-val">${rs.match_rate_pct}%</div>
+          <div class="kpi-sub">${rs.discrepancy_count} action item(s) across ${rs.total_groups} groups</div>
+        </div>
+        <div class="kpi good">
+          <div class="kpi-label">SAP Duplicates Eliminated</div>
+          <div class="kpi-val">${cs.sap_excluded_count}</div>
+          <div class="kpi-sub">UK: ${cs.uk_count} &bull; Not-consider: ${cs.not_consider_count} &bull; Exact: ${cs.cross_file_dupe_count}</div>
+        </div>
+      `;
+
+      // Bridge
+      $("bridgeBadge").innerHTML = varOk
+        ? `<span class="pill pill-green">100% Reconciled (₹0.00 Unexplained)</span>`
+        : `<span class="pill pill-red">Unexplained: ₹${fmtNum(rs.unexplained_variance)}</span>`;
+
+      $("bridgeBody").innerHTML = data.bridge
+        .map((b) => {
+          const rowCls = b.is_final
+            ? Math.abs(b.amount) <= 0.01
+              ? "bridge-row-final-ok"
+              : "bridge-row-final-bad"
+            : b.is_subtotal
+            ? "bridge-row-sub"
+            : "";
+          return `
+            <tr class="${rowCls}">
+              <td>${escHtml(b.step)}</td>
+              <td class="num">${fmtNum(b.amount)}</td>
+              <td style="color:var(--muted);">${escHtml(b.note)}</td>
+            </tr>
+          `;
+        })
+        .join("");
+
+      $("cntRecoSheet").textContent = rsh.rows.length;
+      $("cntDisc").textContent = data.discrepancies.length;
+      $("cntAll").textContent = data.groups.length;
+      $("cntComb").textContent = data.combined_entries.length;
+      $("cntExcl").textContent = data.excluded_duplicates.length;
+      $("cntVen").textContent = data.vendor_entries.length;
+
+      syncTabsAndRender();
+    }
+
+    function syncTabsAndRender() {
+      document.querySelectorAll(".tab-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.tab === state.activeTab);
+      });
+      $("lblActiveRecoCols").classList.toggle("hidden", state.activeTab !== "reco_sheet");
+      $("mainTable").classList.toggle("reco-table", state.activeTab === "reco_sheet");
+      renderFilterPills();
+      renderActiveTable();
+    }
+
+    function renderFilterPills() {
+      const container = $("statusFilterPills");
+      if (!state.lastResult) { container.innerHTML = ""; return; }
+
+      if (state.activeTab === "reco_sheet") {
+        const rows = state.lastResult.reco_sheet?.rows || [];
+        const hasAction = (r) => Object.values(r.actions).some((v) => Math.abs(v) > 0.005);
+        const pills = [
+          ["ALL", `All Rows (${rows.length})`],
+          ["ACTION", `Action / Diff Rows (${rows.filter((r) => Math.abs(r.diff_net) > 0.005 || hasAction(r)).length})`],
+          ["INVOICE", `Invoices (${rows.filter((r) => r.voucher_type === "Invoice").length})`],
+          ["PAY_TDS", `Payments & TDS (${rows.filter((r) => r.voucher_type !== "Invoice").length})`],
+        ];
+        if (!pills.some((p) => p[0] === state.statusFilter)) state.statusFilter = "ALL";
+        container.innerHTML = pills
+          .map(([k, lbl]) => `<button type="button" class="fpill ${state.statusFilter === k ? "active" : ""}" data-status="${k}">${lbl}</button>`)
+          .join("");
+        container.querySelectorAll(".fpill").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.statusFilter = btn.dataset.status;
+            renderFilterPills();
+            renderActiveTable();
+          });
+        });
+        return;
+      }
+
+      if (state.activeTab !== "all" && state.activeTab !== "discrepancies") {
+        container.innerHTML = "";
+        return;
+      }
+      const list = state.activeTab === "discrepancies" ? state.lastResult.discrepancies : state.lastResult.groups;
+      const counts = {};
+      list.forEach((g) => { counts[g.status] = (counts[g.status] || 0) + 1; });
+      const statuses = ["ALL", ...Object.keys(counts)];
+      if (!statuses.includes(state.statusFilter)) state.statusFilter = "ALL";
+
+      container.innerHTML = statuses
+        .map((s) => {
+          const cnt = s === "ALL" ? list.length : counts[s];
+          return `<button type="button" class="fpill ${state.statusFilter === s ? "active" : ""}" data-status="${escHtml(s)}">${escHtml(s)} (${cnt})</button>`;
+        })
+        .join("");
+
+      container.querySelectorAll(".fpill").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.statusFilter = btn.dataset.status;
+          renderFilterPills();
+          renderActiveTable();
+        });
+      });
+    }
+
+    function renderActiveTable() {
+      const data = state.lastResult;
+      if (!data) return;
+      const q = state.search.trim().toLowerCase();
+      const thead = $("mainThead");
+      const tbody = $("mainTbody");
+
+      if (state.activeTab === "reco_sheet") {
+        const rsh = data.reco_sheet;
+        const hideZeroCols = $("chkActiveRecoCols").checked;
+        const actCols = hideZeroCols
+          ? rsh.action_columns.filter((c) => Math.abs(rsh.totals.actions[c]) > 0.005 || rsh.rows.some((r) => Math.abs(r.actions[c]) > 0.005))
+          : rsh.action_columns;
+
+        let rows = rsh.rows;
+        if (state.statusFilter === "ACTION") {
+          rows = rows.filter((r) => Math.abs(r.diff_net) > 0.005 || Object.values(r.actions).some((v) => Math.abs(v) > 0.005));
+        } else if (state.statusFilter === "INVOICE") {
+          rows = rows.filter((r) => r.voucher_type === "Invoice");
+        } else if (state.statusFilter === "PAY_TDS") {
+          rows = rows.filter((r) => r.voucher_type !== "Invoice");
+        }
+        if (q) {
+          rows = rows.filter((r) =>
+            `${r.type} ${r.voucher_type} ${r.invoice_no} ${r.our_net} ${r.ven_net} ${r.diff_net}`
+              .toLowerCase()
+              .includes(q)
+          );
+        }
+
+        const actSpan = Math.max(1, actCols.length);
+        thead.innerHTML = `
+          <tr>
+            <th colspan="3" class="grp-part sticky-1">Particulars</th>
+            <th colspan="5" class="grp-aipl">As Per ${escHtml(rsh.our_label)}</th>
+            <th colspan="5" class="grp-ven">As per ${escHtml(rsh.vendor_label)}</th>
+            <th colspan="5" class="grp-diff">Difference</th>
+            <th class="grp-off">Adj</th>
+            ${actCols.length ? `<th colspan="${actSpan}" class="grp-reco">Reco</th>` : ""}
+          </tr>
+          <tr>
+            <th class="grp-part sticky-1">Type</th>
+            <th class="grp-part sticky-2">Voucher Type</th>
+            <th class="grp-part sticky-3">Invoice No.</th>
+            <th class="grp-aipl num">Invoice Value</th>
+            <th class="grp-aipl num">Payment</th>
+            <th class="grp-aipl num">Credit note</th>
+            <th class="grp-aipl num">TDS With Held</th>
+            <th class="grp-aipl num">Net Amount</th>
+            <th class="grp-ven num">Invoice Value</th>
+            <th class="grp-ven num">Payments</th>
+            <th class="grp-ven num">Credit note</th>
+            <th class="grp-ven num">TDS With Held</th>
+            <th class="grp-ven num">Net Amount</th>
+            <th class="grp-diff num">Invoice Value</th>
+            <th class="grp-diff num">Payments</th>
+            <th class="grp-diff num">Credit note</th>
+            <th class="grp-diff num">TDS With Held</th>
+            <th class="grp-diff num">Net Amount</th>
+            <th class="grp-off num">Offset</th>
+            ${actCols.map((c) => `<th class="grp-reco num">${escHtml(c)}</th>`).join("")}
+          </tr>
+        `;
+
+        const bodyHtml = rows
+          .map((r) => {
+            const typeDisp = r.type === "Dynamics" ? "Dynamic" : r.type;
+            return `
+              <tr>
+                <td class="sticky-1"><span class="pill ${typeDisp === "SAP" ? "pill-indigo" : typeDisp === "Dynamic" ? "pill-amber" : "pill-gray"}">${escHtml(typeDisp)}</span></td>
+                <td class="sticky-2">${escHtml(r.voucher_type)}</td>
+                <td class="sticky-3 mono">${escHtml(r.invoice_no || "-")}</td>
+                <td class="num">${fmtBlank(r.our_inv)}</td>
+                <td class="num">${fmtBlank(r.our_pay)}</td>
+                <td class="num">${fmtBlank(r.our_cn)}</td>
+                <td class="num">${fmtBlank(r.our_tds)}</td>
+                <td class="num" style="font-weight:600;">${fmtNum(r.our_net)}</td>
+                <td class="num">${fmtBlank(r.ven_inv)}</td>
+                <td class="num">${fmtBlank(r.ven_pay)}</td>
+                <td class="num">${fmtBlank(r.ven_cn)}</td>
+                <td class="num">${fmtBlank(r.ven_tds)}</td>
+                <td class="num" style="font-weight:600;">${fmtNum(r.ven_net)}</td>
+                <td class="num ${numClass(r.diff_inv)}">${fmtNum(r.diff_inv)}</td>
+                <td class="num ${numClass(r.diff_pay)}">${fmtNum(r.diff_pay)}</td>
+                <td class="num ${numClass(r.diff_cn)}">${fmtNum(r.diff_cn)}</td>
+                <td class="num ${numClass(r.diff_tds)}">${fmtNum(r.diff_tds)}</td>
+                <td class="num ${numClass(r.diff_net)}" style="font-weight:700;">${fmtNum(r.diff_net)}</td>
+                <td class="num">${fmtNum(r.offset)}</td>
+                ${actCols
+                  .map((c) => {
+                    const av = r.actions[c];
+                    const nz = Math.abs(av) > 0.005;
+                    return `<td class="num ${nz ? "act-nonzero" : ""}">${nz ? fmtNum(av) : ""}</td>`;
+                  })
+                  .join("")}
+              </tr>
+            `;
+          })
+          .join("");
+
+        const t = rsh.totals;
+        const totHtml = `
+          <tr class="reco-total-row">
+            <td class="sticky-1">Total</td>
+            <td class="sticky-2"></td>
+            <td class="sticky-3"></td>
+            <td class="num">${fmtNum(t.our_inv)}</td>
+            <td class="num">${fmtNum(t.our_pay)}</td>
+            <td class="num">${fmtNum(t.our_cn)}</td>
+            <td class="num">${fmtNum(t.our_tds)}</td>
+            <td class="num">${fmtNum(t.our_net)}</td>
+            <td class="num">${fmtNum(t.ven_inv)}</td>
+            <td class="num">${fmtNum(t.ven_pay)}</td>
+            <td class="num">${fmtNum(t.ven_cn)}</td>
+            <td class="num">${fmtNum(t.ven_tds)}</td>
+            <td class="num">${fmtNum(t.ven_net)}</td>
+            <td class="num">${fmtNum(t.diff_inv)}</td>
+            <td class="num">${fmtNum(t.diff_pay)}</td>
+            <td class="num">${fmtNum(t.diff_cn)}</td>
+            <td class="num">${fmtNum(t.diff_tds)}</td>
+            <td class="num">${fmtNum(t.diff_net)}</td>
+            <td class="num">${fmtNum(t.offset)}</td>
+            ${actCols.map((c) => `<td class="num ${Math.abs(t.actions[c]) > 0.005 ? "act-nonzero" : ""}">${fmtNum(t.actions[c])}</td>`).join("")}
+          </tr>
+        `;
+        tbody.innerHTML = bodyHtml + totHtml;
+        return;
+      }
+
+      if (state.activeTab === "discrepancies" || state.activeTab === "all") {
+        let rows = state.activeTab === "discrepancies" ? data.discrepancies : data.groups;
+        if (state.statusFilter !== "ALL") rows = rows.filter((g) => g.status === state.statusFilter);
+        if (q) {
+          rows = rows.filter((g) =>
+            `${g.group_id} ${g.status} ${g.reference} ${g.our_docs} ${g.ven_docs} ${g.remark} ${g.our_net} ${g.ven_net}`
+              .toLowerCase()
+              .includes(q)
+          );
+        }
+
+        thead.innerHTML = `
+          <tr>
+            <th>ID</th>
+            <th>Status</th>
+            <th>Reference</th>
+            <th>Our Date</th>
+            <th>Vendor Date</th>
+            <th>Our Docs</th>
+            <th>Vendor Docs</th>
+            <th class="num">Our Net</th>
+            <th class="num">Vendor Net</th>
+            <th class="num">Diff</th>
+            <th class="num">Our TDS</th>
+            <th class="num">Ven TDS</th>
+            <th>Remarks</th>
+          </tr>
+        `;
+
+        if (!rows.length) {
+          tbody.innerHTML = `<tr><td colspan="13" style="text-align:center;padding:24px;color:var(--muted);">No matching items found.</td></tr>`;
+          return;
+        }
+
+        tbody.innerHTML = rows
+          .map((g) => {
+            const expanded = state.expandedGroupId === g.group_id;
+            let html = `
+              <tr class="row-clickable" onclick="toggleGroup('${escHtml(g.group_id)}')">
+                <td class="mono">${escHtml(g.group_id)}</td>
+                <td>${statusPill(g.status)}</td>
+                <td class="mono">${escHtml(g.reference || "-")}</td>
+                <td style="white-space:nowrap;">${escHtml(g.our_date || "-")}</td>
+                <td style="white-space:nowrap;">${escHtml(g.ven_date || "-")}</td>
+                <td style="max-width:210px;">${escHtml(g.our_docs || "-")}</td>
+                <td style="max-width:190px;">${escHtml(g.ven_docs || "-")}</td>
+                <td class="num ${numClass(g.our_net)}">${fmtNum(g.our_net)}</td>
+                <td class="num ${numClass(g.ven_net)}">${fmtNum(g.ven_net)}</td>
+                <td class="num ${numClass(g.diff)}" style="font-weight:700;">${fmtNum(g.diff)}</td>
+                <td class="num">${fmtNum(g.our_tds)}</td>
+                <td class="num">${fmtNum(g.ven_tds)}</td>
+                <td style="max-width:250px;color:var(--muted);">${escHtml(g.remark)}</td>
+              </tr>
+            `;
+            if (expanded) {
+              const ourHtml = g.our_items.length
+                ? g.our_items
+                    .map(
+                      (o) => `<div class="sub-item">
+                        <strong>${escHtml(o.source)} ${escHtml(o.doc_type)} ${escHtml(o.doc_no)}</strong>
+                        &bull; Post: ${escHtml(o.posting_date)} &bull; Doc: ${escHtml(o.doc_date)}
+                        &bull; Ref: <code>${escHtml(o.ext_ref || "-")}</code>
+                        &bull; Net: <strong>${fmtNum(o.net_amount)}</strong> (TDS: ${fmtNum(o.tds_amount)})
+                        ${o.text ? `<div style="color:var(--subtle);">Text: ${escHtml(o.text)}</div>` : ""}
+                      </div>`
+                    )
+                    .join("")
+                : `<div class="sub-item" style="color:var(--subtle);">No entries in Our Books for this group.</div>`;
+
+              const venHtml = g.ven_items.length
+                ? g.ven_items
+                    .map((v) => {
+                      const subs = (v.sub_details || [])
+                        .map((s) => `${escHtml(s.particulars)}: ${fmtNum(s.amount)} ${escHtml(s.side)}`)
+                        .join(" | ");
+                      return `<div class="sub-item">
+                        <strong>Row ${v.row_number} &bull; ${escHtml(v.vch_type || v.category)} ${escHtml(v.vch_no)}</strong>
+                        &bull; Date: ${escHtml(v.date)} &bull; Ref: <code>${escHtml(v.ref || "-")}</code>
+                        &bull; Dr: ${fmtNum(v.debit)} / Cr: ${fmtNum(v.credit)} &bull; Net: <strong>${fmtNum(v.net_amount)}</strong>
+                        ${subs ? `<div style="color:var(--subtle);">Sub-lines: ${subs}</div>` : ""}
+                      </div>`;
+                    })
+                    .join("")
+                : `<div class="sub-item" style="color:var(--subtle);">No entries in Vendor Ledger for this group.</div>`;
+
+              html += `
+                <tr class="detail-row">
+                  <td colspan="13">
+                    <div style="margin-bottom:8px;font-size:12px;color:var(--muted);">
+                      <strong>Match Rule:</strong> ${escHtml(g.match_rule)}
+                    </div>
+                    <div class="detail-grid">
+                      <div class="detail-box"><h4>Our Books Entries (${g.our_items.length})</h4>${ourHtml}</div>
+                      <div class="detail-box"><h4>Vendor Ledger Entries (${g.ven_items.length})</h4>${venHtml}</div>
+                    </div>
+                  </td>
+                </tr>
+              `;
+            }
+            return html;
+          })
+          .join("");
+        return;
+      }
+
+      if (state.activeTab === "combined") {
+        let rows = data.combined_entries;
+        if (q) {
+          rows = rows.filter((e) =>
+            `${e.source} ${e.doc_type} ${e.doc_no} ${e.ext_ref} ${e.text} ${e.net_amount}`
+              .toLowerCase()
+              .includes(q)
+          );
+        }
+        thead.innerHTML = `
+          <tr>
+            <th>Source</th><th>Doc Type</th><th>Category</th><th>Doc No.</th><th>External Ref</th>
+            <th>Posting Date</th><th>Doc Date</th><th class="num">Net Amount</th><th class="num">TDS/WHT</th><th>Clearing Doc</th><th>Text</th>
+          </tr>
+        `;
+        tbody.innerHTML = rows
+          .map(
+            (e) => `
+            <tr>
+              <td><span class="pill ${e.source === "SAP" ? "pill-indigo" : "pill-amber"}">${escHtml(e.source)}</span></td>
+              <td>${escHtml(e.doc_type)}</td>
+              <td>${escHtml(e.category)}</td>
+              <td class="mono">${escHtml(e.doc_no)}</td>
+              <td class="mono">${escHtml(e.ext_ref || "-")}</td>
+              <td>${escHtml(e.posting_date)}</td>
+              <td>${escHtml(e.doc_date)}</td>
+              <td class="num ${numClass(e.net_amount)}">${fmtNum(e.net_amount)}</td>
+              <td class="num">${fmtNum(e.tds_amount)}</td>
+              <td class="mono">${escHtml(e.clearing_doc || "-")}</td>
+              <td style="max-width:260px;color:var(--muted);">${escHtml(e.text || "-")}</td>
+            </tr>`
+          )
+          .join("");
+        return;
+      }
+
+      if (state.activeTab === "excluded") {
+        let rows = data.excluded_duplicates;
+        if (q) {
+          rows = rows.filter((e) =>
+            `${e.filter_reason} ${e.doc_type} ${e.for_it} ${e.doc_no} ${e.ext_ref} ${e.text}`
+              .toLowerCase()
+              .includes(q)
+          );
+        }
+        thead.innerHTML = `
+          <tr>
+            <th>Row #</th><th>Filter Reason</th><th>Doc Type</th><th>For IT</th><th>Doc No.</th>
+            <th>Reference</th><th>Posting Date</th><th>Doc Date</th><th class="num">Amount</th><th>Text</th>
+          </tr>
+        `;
+        tbody.innerHTML = rows.length
+          ? rows
+              .map(
+                (e) => `
+                <tr>
+                  <td>${e.row_number}</td>
+                  <td><span class="pill pill-red">${escHtml(e.filter_reason)}</span></td>
+                  <td>${escHtml(e.doc_type)}</td>
+                  <td>${escHtml(e.for_it)}</td>
+                  <td class="mono">${escHtml(e.doc_no)}</td>
+                  <td class="mono">${escHtml(e.ext_ref || "-")}</td>
+                  <td>${escHtml(e.posting_date)}</td>
+                  <td>${escHtml(e.doc_date)}</td>
+                  <td class="num ${numClass(e.net_amount)}">${fmtNum(e.net_amount)}</td>
+                  <td style="max-width:260px;color:var(--muted);">${escHtml(e.text || "-")}</td>
+                </tr>`
+              )
+              .join("")
+          : `<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--muted);">No duplicate rows were excluded.</td></tr>`;
+        return;
+      }
+
+      if (state.activeTab === "vendor") {
+        let rows = data.vendor_entries;
+        if (q) {
+          rows = rows.filter((e) =>
+            `${e.vch_type} ${e.vch_no} ${e.ref} ${e.particulars} ${e.net_amount}`
+              .toLowerCase()
+              .includes(q)
+          );
+        }
+        thead.innerHTML = `
+          <tr>
+            <th>Row #</th><th>Date</th><th>Vch Type</th><th>Category</th><th>Vch No.</th><th>Ref</th>
+            <th>Particulars</th><th class="num">Debit</th><th class="num">Credit</th><th class="num">Inline TDS</th><th class="num">Net (Our Sign)</th>
+          </tr>
+        `;
+        tbody.innerHTML = rows
+          .map(
+            (e) => `
+            <tr>
+              <td>${e.row_number}</td>
+              <td>${escHtml(e.date)}</td>
+              <td>${escHtml(e.vch_type || "-")}</td>
+              <td>${escHtml(e.category)}</td>
+              <td class="mono">${escHtml(e.vch_no || "-")}</td>
+              <td class="mono">${escHtml(e.ref || "-")}</td>
+              <td>${escHtml(e.particulars)}</td>
+              <td class="num">${fmtNum(e.debit)}</td>
+              <td class="num">${fmtNum(e.credit)}</td>
+              <td class="num">${fmtNum(e.inline_tds)}</td>
+              <td class="num ${numClass(e.net_amount)}">${fmtNum(e.net_amount)}</td>
+            </tr>`
+          )
+          .join("");
+      }
+    }
+
+    window.toggleGroup = function (gid) {
+      state.expandedGroupId = state.expandedGroupId === gid ? null : gid;
+      renderActiveTable();
+    };
+
+    // Tabs & Search
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.activeTab = btn.dataset.tab;
+        state.statusFilter = "ALL";
+        syncTabsAndRender();
+      });
+    });
+
+    $("searchInput").addEventListener("input", (e) => {
+      state.search = e.target.value;
+      renderActiveTable();
+    });
+
+    $("chkActiveRecoCols").addEventListener("change", renderActiveTable);
+
+    $("btnPreflight").addEventListener("click", runPreflightVerification);
+    $("btnReconcile").addEventListener("click", runReconciliation);
+    $("btnInspectVendor").addEventListener("click", (e) => openMapper(e));
+    $("btnOpenMapperFromResults").addEventListener("click", (e) => openMapper(e));
+
+    $("btnDownloadExcel").addEventListener("click", () => {
+      if (state.lastResult?.report_id) {
+        window.location.href = `/api/export/${state.lastResult.report_id}`;
+      }
+    });
+
+    $("btnDownloadRecoCsv").addEventListener("click", () => {
+      if (state.lastResult?.report_id) {
+        window.location.href = `/api/export-reco-csv/${state.lastResult.report_id}`;
+      }
+    });
+
+    $("btnDownloadCsv").addEventListener("click", () => {
+      if (!state.lastResult?.combined_entries) return;
+      const cols = ["source", "doc_type", "category", "doc_no", "ext_ref", "posting_date", "doc_date", "net_amount", "tds_amount", "clearing_doc", "text"];
+      const csvLines = [
+        cols.join(","),
+        ...state.lastResult.combined_entries.map((row) =>
+          cols.map((c) => `"${String(row[c] ?? "").replace(/"/g, '""')}"`).join(",")
+        ),
+      ];
+      const blob = new Blob([csvLines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "Combined_Our_Books_Deduplicated.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    $("btnReset").addEventListener("click", () => {
+      ["sap", "dyn", "ven"].forEach((k) => window.clearFile({ stopPropagation() {} }, k));
+      state.preflight = null;
+      renderPreflight(null);
+      state.lastResult = null;
+      state.lastInspect = null;
+      $("resultsSection").classList.add("hidden");
+      $("btnDownloadExcel").classList.add("hidden");
+      $("btnDownloadRecoCsv").classList.add("hidden");
+      $("btnDownloadCsv").classList.add("hidden");
+      $("runTiming").textContent = "";
+      showError("");
+      showInfo("");
+    });
+
+    // Vendor Format Inspector Modal
+    const MAP_ROLES = [
+      ["date", "Date Column"],
+      ["particulars", "Particulars / Desc"],
+      ["vch_type", "Voucher / Txn Type"],
+      ["vch_no", "Voucher / Invoice No."],
+      ["ref", "Primary Reference Col"],
+      ["alt_ref", "Secondary / UTR Ref Col"],
+      ["debit", "Debit / Sales Column"],
+      ["credit", "Credit / Receipt Column"],
+      ["amount", "Single Amount (if no Dr/Cr)"],
+      ["drcr", "Dr/Cr Tag Column"],
+      ["tds", "Explicit TDS Column"],
+    ];
+
+    const DOC_TYPE_CATEGORIES = [
+      "Invoice",
+      "Payment",
+      "Credit/TDS Note",
+      "TDS Journal",
+      "Ignore",
+    ];
+
+    window.openMapper = async function (event) {
+      if (event) event.stopPropagation();
+      if (!state.files.ven) return;
+      $("profileSaveNote").textContent = "";
+      $("mapperModal").classList.add("open");
+      await fetchVendorInspection(
+        state.vendorOverride.sheet_name,
+        state.vendorOverride.header_row,
+        state.vendorOverride.column_map,
+        state.vendorOverride.sign_mode || "auto",
+        state.vendorOverride.doc_type_overrides || {}
+      );
+    };
+
+    window.closeMapper = function () {
+      $("mapperModal").classList.remove("open");
+    };
+
+    window.refreshVendorPreview = async function () {
+      const sheet = $("mapSheet").value;
+      const hdr = Number($("mapHeaderRow").value) || null;
+      const signMode = $("mapSignMode").value;
+      const dtOv = collectDocTypeOverrides();
+      await fetchVendorInspection(sheet, hdr, null, signMode, dtOv);
+    };
+
+    function collectDocTypeOverrides() {
+      const ov = {};
+      document.querySelectorAll(".doc-type-role-sel").forEach((sel) => {
+        const vt = sel.getAttribute("data-vtype");
+        if (vt && sel.value) ov[vt] = sel.value;
+      });
+      return ov;
+    }
+
+    async function fetchVendorInspection(sheet = null, headerRow = null, colMap = null, signMode = "auto", docTypeOverrides = {}) {
+      const fd = new FormData();
+      fd.append("vendor_file", state.files.ven);
+      if (sheet) fd.append("sheet_name", sheet);
+      if (headerRow) fd.append("header_row", String(headerRow));
+      if (colMap) fd.append("column_map_json", JSON.stringify(colMap));
+      fd.append("sign_mode", signMode);
+      if (docTypeOverrides && Object.keys(docTypeOverrides).length) {
+        fd.append("doc_type_overrides_json", JSON.stringify(docTypeOverrides));
+      }
+
+      const res = await fetch("/api/inspect-vendor", { method: "POST", body: fd });
+      const info = await res.json();
+      if (!res.ok) {
+        showError(info.detail || "Could not inspect vendor file");
+        return;
+      }
+      state.lastInspect = info;
+
+      $("mapSheet").innerHTML = info.sheets
+        .map((s) => `<option value="${escHtml(s)}" ${s === info.selected_sheet ? "selected" : ""}>${escHtml(s)}</option>`)
+        .join("");
+      $("mapHeaderRow").value = info.header_row;
+      $("mapSignMode").value = info.sign_mode;
+      if (!$("profileLabelInput").value) {
+        const baseName = (info.metadata?.vendor_name || info.filename || "Vendor Format").replace(/\.[^.]+$/, "");
+        $("profileLabelInput").value = baseName;
+      }
+
+      const hdrOptions = [
+        `<option value="">(None)</option>`,
+        ...info.headers.map((h, i) => `<option value="${i}">Col ${i + 1}: ${escHtml(h || "(blank)")}</option>`),
+      ].join("");
+
+      $("colMapSelects").innerHTML = MAP_ROLES.map(
+        ([role, label]) => `
+        <div class="field">
+          <label for="colMap_${role}">${label}</label>
+          <select id="colMap_${role}">${hdrOptions}</select>
+        </div>`
+      ).join("");
+
+      MAP_ROLES.forEach(([role]) => {
+        const val = info.column_map[role];
+        $(`colMap_${role}`).value = val !== null && val !== undefined ? String(val) : "";
+      });
+
+      const dtList = info.doc_type_breakdown || [];
+      $("docTypeMapRows").innerHTML = dtList.length
+        ? dtList
+            .map(
+              (d) => `
+              <tr>
+                <td><strong>${escHtml(d.vch_type)}</strong></td>
+                <td class="num">${d.count}</td>
+                <td class="num">${fmtNum(d.total_dr)}</td>
+                <td class="num">${fmtNum(d.total_cr)}</td>
+                <td>
+                  <select class="doc-type-role-sel" data-vtype="${escHtml(d.vch_type)}" style="padding:4px 8px;border:1px solid var(--border-strong);border-radius:6px;font-size:12px;">
+                    ${DOC_TYPE_CATEGORIES.map((c) => `<option value="${escHtml(c)}" ${d.category === c ? "selected" : ""}>${escHtml(c)}</option>`).join("")}
+                  </select>
+                </td>
+              </tr>`
+            )
+            .join("")
+        : `<tr><td colspan="5" style="text-align:center;color:var(--subtle);">No Document Type column rows found</td></tr>`;
+
+      const preview = info.raw_preview || [];
+      $("rawPreviewTable").innerHTML = preview
+        .map((row, idx) => {
+          const rNum = idx + 1;
+          const isHdr = rNum === info.header_row;
+          return `<tr class="${isHdr ? "hdr-row-highlight" : ""}">
+            <td class="mono" style="color:var(--subtle);">${rNum}</td>
+            ${row.slice(0, 14).map((c) => `<td>${escHtml(c)}</td>`).join("")}
+          </tr>`;
+        })
+        .join("");
+    }
+
+    window.saveCurrentProfile = async function () {
+      if (!state.lastInspect) return;
+      const colMap = {};
+      MAP_ROLES.forEach(([role]) => {
+        const v = $(`colMap_${role}`).value;
+        colMap[role] = v === "" ? null : Number(v);
+      });
+      const payload = {
+        label: $("profileLabelInput").value.trim() || state.lastInspect.filename,
+        header_fingerprint: state.lastInspect.header_fingerprint || "",
+        vendor_name: state.lastInspect.metadata?.vendor_name || "",
+        sheet_name: $("mapSheet").value || null,
+        header_row: Number($("mapHeaderRow").value) || null,
+        column_map: colMap,
+        sign_mode: $("mapSignMode").value || "auto",
+        doc_type_overrides: collectDocTypeOverrides(),
+      };
+      const res = await fetch("/api/profiles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        $("profileSaveNote").textContent = "Profile saved locally!";
+      }
+    };
+
+    window.applyMapperAndRun = async function () {
+      const colMap = {};
+      MAP_ROLES.forEach(([role]) => {
+        const v = $(`colMap_${role}`).value;
+        colMap[role] = v === "" ? null : Number(v);
+      });
+      state.vendorOverride = {
+        sheet_name: $("mapSheet").value || null,
+        header_row: Number($("mapHeaderRow").value) || null,
+        column_map: colMap,
+        sign_mode: $("mapSignMode").value || "auto",
+        doc_type_overrides: collectDocTypeOverrides(),
+      };
+      closeMapper();
+      const ok = await validateSlot("ven");
+      if (ok) {
+        showInfo("Vendor mapping verified! Review the Preflight card and click '2. Confirm & Run Reco'.");
+      }
+    };
+
+    ["cfgExclDocTypes", "cfgExclCol", "cfgExclVals", "cfgExcludeAb", "cfgFuzzy"].forEach((id) => {
+      $(id).addEventListener("change", () => {
+        if (state.files.sap.length) validateSlot("sap");
+        else if (allUploadsStructurallyValid()) runPreflightVerification();
+      });
+    });
+  </script>
+</body>
+</html>
