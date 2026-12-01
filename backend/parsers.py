@@ -69,8 +69,69 @@ def _detect_header_row(
 
 
 # ==============================================================================
-# 1. SAP PARSER
+# 1. SAP PARSER & MASTER DOCUMENT TYPE TABLE
 # ==============================================================================
+
+SAP_DOC_TYPE_MASTER: dict[str, str] = {
+    "AA": "Asset Posting",
+    "AB": "Accounting Document",
+    "AF": "Depreciation Posting",
+    "AN": "Net Asset Posting",
+    "CH": "Contract Settlement",
+    "DA": "Customer Document",
+    "DG": "Customer Credit Memo",
+    "DN": "Debit Note",
+    "DR": "Customer Invoice",
+    "DS": "Credit Note - Sales",
+    "DZ": "Customer Receipt",
+    "DE": "Expression of Interest",
+    "EU": "Euro Rounding Diff.",
+    "EX": "External Number",
+    "FA": "Financial Charges",
+    "KA": "Vendor Document",
+    "KG": "Vendor Credit Memo",
+    "KN": "Net Vendors",
+    "KP": "Account Maintenance",
+    "KR": "Vendor Invoice",
+    "KZ": "Vendor Payment",
+    "ML": "ML Settlement",
+    "PR": "Price Change",
+    "RA": "Sub.Cred.Memo Stlmt",
+    "RB": "Reserve for Bad Debt",
+    "RE": "Invoice - Gross",
+    "RN": "Invoice - Net",
+    "RT": "Vendor Retention",
+    "RV": "Billing Doc.Transfer",
+    "SA": "G/L Account Document",
+    "SB": "G/L Account Posting",
+    "SK": "Cash Document",
+    "SU": "Adjustment Document",
+    "TR": "Treasury Management",
+    "WA": "Goods Issue",
+    "WE": "Goods Receipt",
+    "WI": "Inventory Document",
+    "WL": "Goods Issue/Delivery",
+    "WN": "Net Goods Receipt",
+    "ZR": "Bank Reconciliation",
+    "AJ": "Ledger Specific JV",
+    "DF": "Customer Refund payment",
+    "RG": "Customer Credit memo-Sales",
+    "TD": "TDS Payment",
+    "PL": "Project Settlement",
+    "RF": "Invoice Reduction DN",
+    "BT": "BANK TRANSFERS",
+    "X1": "Recurring",
+    "UA": "Upload Asset items",
+    "UD": "Upload Cust items",
+    "UK": "Upload Vendor items",
+    "US": "Upload GL Items",
+    "UM": "Upload Materials",
+}
+
+_SAP_INVOICE_TYPES = {"RE", "RN", "KR", "DR", "RV", "KN", "KA", "DA"}
+_SAP_PAYMENT_TYPES = {"KZ", "DZ", "ZR", "BT", "DF"}
+_SAP_CREDIT_NOTE_TYPES = {"KG", "KC", "DG", "DS", "RG", "RA", "RF", "DN", "TD"}
+
 
 def parse_sap_file(
     file_bytes: bytes,
@@ -258,15 +319,15 @@ def parse_sap_file(
             )
         )
 
-        # Categorize transaction type
+        # Categorize transaction type using SAP Master Document Type table
         if is_manual_tds_kr:
             category = "Credit/TDS Note"
-        elif doc_type in {"RE", "KR"} or ("invoice" in for_it_raw.lower()):
-            category = "Invoice"
-        elif doc_type == "KZ" or ("payment" in for_it_raw.lower()):
-            category = "Payment"
-        elif doc_type in {"KG", "KC", "DG"} or ("credit" in for_it_raw.lower()) or ("tds" in for_it_raw.lower()):
+        elif doc_type in _SAP_CREDIT_NOTE_TYPES or ("credit" in for_it_raw.lower()) or ("tds" in for_it_raw.lower()):
             category = "Credit/TDS Note"
+        elif doc_type in _SAP_INVOICE_TYPES or ("invoice" in for_it_raw.lower()):
+            category = "Invoice"
+        elif doc_type in _SAP_PAYMENT_TYPES or ("payment" in for_it_raw.lower()):
+            category = "Payment"
         elif amt < 0:
             category = "Invoice"
         else:
@@ -295,6 +356,7 @@ def parse_sap_file(
             "business_place": bplace,
             "row_number": row_num,
             "doc_type": doc_type,
+            "doc_type_desc": SAP_DOC_TYPE_MASTER.get(doc_type, ""),
             "category": category,
             "doc_no": doc_no,
             "invoice_ref": inv_ref,
@@ -1073,6 +1135,18 @@ def _auto_detect_vendor_columns(headers: list[str], data_rows: list[list[str]]) 
     if col_debit is None and col_credit is None:
         col_amount = _find_col(headers, ["Amount", "Net Amount", "Value", "Total", "Txn Amount"])
     col_tds = _find_col(headers, ["TDS", "WHT", "TDS Amount", "Withholding Tax"])
+    col_cn = _find_col(
+        headers,
+        ["Credit Note", "Credit Note Amt", "Credit Note Amount", "CN Amt", "CN Amount", "Credit Memo Amt", "Credit Memo Amount", "Sales Return"],
+    )
+    if col_cn in {col_debit, col_credit, col_amount, col_tds, col_vch_type, col_vch_no, col_ref, col_alt_ref}:
+        col_cn = None
+    col_cn_ref = _find_col(
+        headers,
+        ["Credit Note No", "Credit Note ID", "Credit Note Ref", "CN No", "CN Ref", "CN ID", "Credit Memo No"],
+    )
+    if col_cn_ref in {col_debit, col_credit, col_amount, col_tds, col_cn, col_vch_type, col_vch_no, col_ref, col_alt_ref}:
+        col_cn_ref = None
     col_drcr = _find_drcr_indicator_col(headers, data_rows, col_date)
 
     # Heuristic fallback if header detection missed Date or numeric columns
@@ -1096,6 +1170,8 @@ def _auto_detect_vendor_columns(headers: list[str], data_rows: list[list[str]]) 
         "credit": col_credit,
         "amount": col_amount,
         "tds": col_tds,
+        "credit_note": col_cn,
+        "credit_note_ref": col_cn_ref,
     }
 
 
@@ -1199,6 +1275,7 @@ def parse_vendor_file(
     our_invoice_ref_keys: set[str] | None = None,
     strict: bool = True,
     doc_type_overrides: dict[str, str] | None = None,
+    cn_keywords: list[str] | None = None,
 ) -> dict[str, Any]:
     """
     Adaptive vendor statement parser capable of handling Tally detailed/condensed exports,
@@ -1313,11 +1390,13 @@ def parse_vendor_file(
         vno = _get(row, "vch_no")
         ref = _get(row, "ref")
         alt_ref = _get(row, "alt_ref")
+        cn_ref_raw = _get(row, "credit_note_ref")
 
         dr_val, dr_tag = parse_number_with_tag(_get(row, "debit"))
         cr_val, cr_tag = parse_number_with_tag(_get(row, "credit"))
         amt_val, amt_tag = parse_number_with_tag(_get(row, "amount"))
         tds_col_val = abs(parse_number(_get(row, "tds")))
+        cn_col_val = parse_number(_get(row, "credit_note"))
 
         part_lower = part.lower()
         row_join_lower = " ".join(c for c in row if c.strip()).lower()
@@ -1425,7 +1504,7 @@ def parse_vendor_file(
                 else:
                     dr_val, cr_val = 0.0, abs(amt_val)
 
-        if dr_val == 0 and cr_val == 0 and tds_col_val == 0:
+        if dr_val == 0 and cr_val == 0 and tds_col_val == 0 and cn_col_val == 0:
             # Empty spacer row
             continue
 
@@ -1442,9 +1521,11 @@ def parse_vendor_file(
                 "vch_no": normalize_ref_strict(vno),
                 "ref": normalize_ref_strict(ref),
                 "alt_ref": normalize_ref_strict(alt_ref),
+                "cn_ref": normalize_ref_strict(cn_ref_raw),
                 "debit": round(dr_val, 2),
                 "credit": round(cr_val, 2),
                 "tds_col": round(tds_col_val, 2),
+                "cn_col": round(cn_col_val, 2),
                 "sub_tds": 0.0,
                 "sub_roundoff": 0.0,
                 "sub_bank": 0.0,
@@ -1504,6 +1585,7 @@ def parse_vendor_file(
         for k, v in (doc_type_overrides or {}).items()
         if str(k).strip() and str(v).strip()
     }
+    norm_cn_kw = [str(k).strip().lower() for k in (cn_keywords or []) if str(k).strip()]
     valid_override_cats = {"Invoice", "Payment", "Credit/TDS Note", "TDS Journal", "Ignore"}
 
     doc_type_breakdown: dict[str, dict[str, Any]] = {}
@@ -1541,6 +1623,15 @@ def parse_vendor_file(
             category = "TDS Journal"
         elif any(k in vt_lower for k in ("credit memo", "debit memo", "credit note", "debit note", "sales return")):
             category = "Credit/TDS Note"
+        elif t.get("cn_ref"):
+            category = "Credit/TDS Note"
+        elif norm_cn_kw and any(
+            kw in f"{t['vch_no']} {t['ref']} {t['alt_ref']} {t['particulars']} {vtype_raw_str}".lower()
+            for kw in norm_cn_kw
+        ):
+            category = "Credit/TDS Note"
+        elif t["debit"] == 0 and t["credit"] == 0 and t.get("cn_col", 0.0) != 0:
+            category = "Credit/TDS Note"
         elif any(k in vt_lower for k in ("sales", "invoice", "bill")) and not any(k in vt_lower for k in ("receipt", "payment")):
             category = "Invoice"
         elif any(k in vt_lower for k in ("receipt", "payment", "bank", "kotak", "hdfc", "icici", "sbi", "cash")):
@@ -1565,9 +1656,21 @@ def parse_vendor_file(
         bd["total_dr"] = round(bd["total_dr"] + t["debit"], 2)
         bd["total_cr"] = round(bd["total_cr"] + t["credit"], 2)
 
+        # Handle user-selected Credit Note column:
+        # 1) Standalone Credit Note row (no Dr/Cr, value only in Credit Note column) -> net_amt = +abs(cn_col)
+        # 2) Inline Credit Note on an Invoice row -> reduce payable by inline_cn (net_amt += inline_cn)
+        cn_col = round(t.get("cn_col", 0.0), 2)
+        inline_cn = 0.0
+        if category == "Credit/TDS Note" and net_amt == 0 and cn_col != 0:
+            net_amt = round(abs(cn_col), 2)
+        elif category == "Invoice" and cn_col != 0:
+            inline_cn = round(abs(cn_col), 2)
+            net_amt = round(net_amt + inline_cn, 2)
+
         # Primary matching key for invoices: Vch No. (e.g. Document Number / Sales Vch No) or Ref
+        eff_vch_no = t["vch_no"] or t.get("cn_ref", "")
         eff_ref = t["ref"] or t["alt_ref"]
-        primary_ref = t["vch_no"] if category == "Invoice" and t["vch_no"] else (eff_ref or t["vch_no"])
+        primary_ref = eff_vch_no if category == "Invoice" and eff_vch_no else (eff_ref or eff_vch_no)
         # Do NOT double-count TDS column on TDS Journal rows (their net_amount already IS the TDS!)
         inline_tds = 0.0 if category == "TDS Journal" else round(t["sub_tds"] or t["tds_col"], 2)
         gross_amt = round(net_amt - inline_tds, 2) if (category == "Invoice" and inline_tds > 0) else net_amt
@@ -1578,18 +1681,20 @@ def parse_vendor_file(
         entries.append(
             {
                 **t,
+                "vch_no": eff_vch_no,
                 "ref": eff_ref,
                 "category": category,
                 "net_amount": net_amt,
                 "inline_tds": inline_tds,
+                "inline_cn": inline_cn,
                 "gross_amount": gross_amt,
                 "bank_amount": bank_amt,
                 "primary_ref": primary_ref,
                 "primary_ref_key": normalize_ref_key(primary_ref),
-                "vch_no_key": normalize_ref_key(t["vch_no"]),
+                "vch_no_key": normalize_ref_key(eff_vch_no),
                 "ref_key": normalize_ref_key(eff_ref),
                 "alt_ref_key": normalize_ref_key(t["alt_ref"]),
-                "tokens": extract_invoice_tokens(f"{t['vch_no']} {t['ref']} {t['alt_ref']} {t['particulars']}"),
+                "tokens": extract_invoice_tokens(f"{eff_vch_no} {t['ref']} {t['alt_ref']} {t.get('cn_ref', '')} {t['particulars']}"),
             }
         )
 
@@ -1648,7 +1753,7 @@ def parse_vendor_file(
             validation_errors.append(
                 f"No parseable dates found in Vendor file '{filename}' under the detected Date column."
             )
-        elif not any(e["debit"] != 0 or e["credit"] != 0 for e in entries):
+        elif not any(e["debit"] != 0 or e["credit"] != 0 or e.get("net_amount", 0) != 0 for e in entries):
             validation_errors.append(
                 f"All parsed amounts in Vendor file '{filename}' are 0.00."
             )

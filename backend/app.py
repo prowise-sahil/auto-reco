@@ -29,7 +29,11 @@ from .profiles import (
     load_profiles,
     save_profile,
 )
-from .reco_sheet import build_reco_statement, export_reco_statement_csv
+from .reco_sheet import (
+    apply_manual_cn_adjustments,
+    build_reco_statement,
+    export_reco_statement_csv,
+)
 from .reconciler import reconcile_ledgers
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -45,9 +49,15 @@ app.add_middleware(
 
 # In-memory bounded cache of generated Excel & Reco CSV exports (max 25 reports)
 _REPORT_CACHE: OrderedDict[str, tuple[str, bytes, str, bytes]] = OrderedDict()
+_REPORT_CONTEXT: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
 
-def _store_report(filename_base: str, xlsx_bytes: bytes, csv_bytes: bytes) -> str:
+def _store_report(
+    filename_base: str,
+    xlsx_bytes: bytes,
+    csv_bytes: bytes,
+    context: dict[str, Any] | None = None,
+) -> str:
     report_id = uuid.uuid4().hex[:12]
     safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", filename_base).strip("_") or "vendor"
     _REPORT_CACHE[report_id] = (
@@ -56,8 +66,11 @@ def _store_report(filename_base: str, xlsx_bytes: bytes, csv_bytes: bytes) -> st
         f"Vendor_Reco_{safe_name}.csv",
         csv_bytes,
     )
+    if context is not None:
+        _REPORT_CONTEXT[report_id] = {**context, "filename_base": safe_name}
     while len(_REPORT_CACHE) > 25:
-        _REPORT_CACHE.popitem(last=False)
+        evicted_id, _ = _REPORT_CACHE.popitem(last=False)
+        _REPORT_CONTEXT.pop(evicted_id, None)
     return report_id
 
 
@@ -132,6 +145,7 @@ async def _parse_inputs_bundle(
         our_invoice_ref_keys=our_inv_refs,
         strict=strict_vendor,
         doc_type_overrides=cfg.get("vendor_doc_type_overrides"),
+        cn_keywords=cfg.get("vendor_cn_keywords"),
     )
     return sap_parsed, dyn_parsed, combined, vendor_parsed
 
@@ -249,6 +263,7 @@ async def validate_uploaded_file(
                 sign_mode=cfg.get("vendor_sign_mode", "auto"),
                 strict=True,
                 doc_type_overrides=cfg.get("vendor_doc_type_overrides"),
+                cn_keywords=cfg.get("vendor_cn_keywords"),
             )
             meta = parsed["metadata"]
             vsum = parsed["summary"]
@@ -305,12 +320,14 @@ async def inspect_vendor(
     column_map_json: str | None = Form(None),
     sign_mode: str = Form("auto"),
     doc_type_overrides_json: str | None = Form(None),
+    cn_keywords_json: str | None = Form(None),
 ) -> dict[str, Any]:
     """Inspect an arbitrary vendor file and return detected structure, doc types, preview, and parsed sample."""
     try:
         v_bytes = await vendor_file.read()
         col_map = json.loads(column_map_json) if column_map_json else None
         dt_overrides = json.loads(doc_type_overrides_json) if doc_type_overrides_json else None
+        cn_kws = json.loads(cn_keywords_json) if cn_keywords_json else None
         parsed = parse_vendor_file(
             v_bytes,
             vendor_file.filename or "vendor.csv",
@@ -320,6 +337,7 @@ async def inspect_vendor(
             sign_mode=sign_mode or "auto",
             strict=False,
             doc_type_overrides=dt_overrides,
+            cn_keywords=cn_kws,
         )
         fp = compute_header_fingerprint(parsed["headers"])
         matched_profile = find_matching_profile(parsed["headers"])
@@ -452,7 +470,18 @@ async def run_reconciliation(
             or (combined["summary"]["vendor_names"][0] if combined["summary"]["vendor_names"] else "")
             or Path(vendor_file.filename or "vendor").stem
         )
-        report_id = _store_report(vendor_label, xlsx_bytes, csv_bytes)
+        report_id = _store_report(
+            vendor_label,
+            xlsx_bytes,
+            csv_bytes,
+            context={
+                "combined": combined,
+                "vendor_parsed": vendor_parsed,
+                "reco": reco,
+                "reco_sheet": reco_sheet,
+                "roundoff_tolerance": float(cfg.get("roundoff_tolerance", 5.0)),
+            },
+        )
 
         return {
             "report_id": report_id,
@@ -508,6 +537,41 @@ async def run_reconciliation(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Reconciliation error: {exc}") from exc
+
+
+@app.post("/api/adjust-reco/{report_id}")
+def adjust_reco_credit_notes(report_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Apply interactive Credit Note -> Target Invoice offsets and regenerate Excel/CSV exports."""
+    if report_id not in _REPORT_CONTEXT:
+        raise HTTPException(status_code=404, detail="Report expired or not found. Please run reconciliation again.")
+    ctx = _REPORT_CONTEXT[report_id]
+    adjustments = payload.get("adjustments") or []
+    if not adjustments:
+        raise HTTPException(status_code=400, detail="No adjustments provided.")
+    try:
+        updated_sheet = apply_manual_cn_adjustments(
+            ctx["reco_sheet"],
+            adjustments,
+            roundoff_tolerance=ctx.get("roundoff_tolerance", 5.0),
+        )
+        ctx["reco_sheet"] = updated_sheet
+        xlsx_bytes = export_reconciliation_excel(
+            ctx["combined"],
+            ctx["vendor_parsed"],
+            ctx["reco"],
+            reco_sheet=updated_sheet,
+        )
+        csv_bytes = export_reco_statement_csv(updated_sheet)
+        safe_name = ctx.get("filename_base") or "vendor"
+        _REPORT_CACHE[report_id] = (
+            f"Vendor_Reco_{safe_name}.xlsx",
+            xlsx_bytes,
+            f"Vendor_Reco_{safe_name}.csv",
+            csv_bytes,
+        )
+        return {"report_id": report_id, "reco_sheet": updated_sheet}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/export/{report_id}")

@@ -557,6 +557,199 @@ class TestVendorRecoFormats(unittest.TestCase):
             self.assertTrue(delete_profile(saved["id"], profiles_path=pp))
             self.assertIsNone(find_matching_profile(hdrs, profiles_path=pp))
 
+    def test_sap_master_doc_types_and_vendor_credit_note_col(self) -> None:
+        import json
+        from backend.parsers import parse_sap_file
+
+        # 1) Verify SAP master document types (DG, DS, RG, RA, RF, DN, RN, DZ, BT)
+        sap_bytes = "\n".join(
+            [
+                "Document Type,Document Number,Posting Date,Reference,Amount in Local Currency,Withholding Tax Amt",
+                "RE,1001,01-Oct-25,INV-101,-1000.00,0",
+                "RN,1002,02-Oct-25,INV-102,-2000.00,0",
+                "RG,2001,03-Oct-25,INV-101,200.00,0",
+                "RF,2002,04-Oct-25,INV-102,300.00,0",
+                "DZ,3001,05-Oct-25,3001,800.00,0",
+                "BT,3002,06-Oct-25,3002,1700.00,0",
+            ]
+        ).encode("utf-8")
+
+        sap_parsed = parse_sap_file(sap_bytes, "sap_master.csv")
+        cats = {e["doc_no"]: (e["category"], e["doc_type_desc"]) for e in sap_parsed["kept"]}
+        self.assertEqual(cats["1001"], ("Invoice", "Invoice - Gross"))
+        self.assertEqual(cats["1002"], ("Invoice", "Invoice - Net"))
+        self.assertEqual(cats["2001"], ("Credit/TDS Note", "Customer Credit memo-Sales"))
+        self.assertEqual(cats["2002"], ("Credit/TDS Note", "Invoice Reduction DN"))
+        self.assertEqual(cats["3001"], ("Payment", "Customer Receipt"))
+        self.assertEqual(cats["3002"], ("Payment", "BANK TRANSFERS"))
+
+        # 2) Vendor statement with custom Credit Note column ("Rebate CN Col") mapped interactively
+        ven_bytes = "\n".join(
+            [
+                "Date,Vch Type,Vch No.,Reference,Debit,Credit,Rebate CN Col",
+                # Inline CN on INV-101: gross 1000 - inline CN 200 = net 800
+                "01-Oct-25,Sales,INV-101,INV-101,1000.00,0.00,200.00",
+                # Separate invoice INV-102: 2000
+                "02-Oct-25,Sales,INV-102,INV-102,2000.00,0.00,0.00",
+                # Standalone CN row using only the custom CN column (no Dr/Cr)
+                "04-Oct-25,Journal,CN-2002,INV-102,0.00,0.00,300.00",
+                "05-Oct-25,Receipt,REC-1,REC-1,0.00,800.00,0.00",
+                "06-Oct-25,Receipt,REC-2,REC-2,0.00,1700.00,0.00",
+            ]
+        ).encode("utf-8")
+
+        # User inspects columns and maps col 6 ("Rebate CN Col") as credit_note
+        client = TestClient(app)
+        insp = client.post(
+            "/api/inspect-vendor",
+            files={"vendor_file": ("ven_cn.csv", ven_bytes, "text/csv")},
+        )
+        self.assertEqual(insp.status_code, 200)
+        self.assertIn("Rebate CN Col", insp.json()["headers"])
+
+        cfg = {"vendor_column_map": {"credit_note": 6}, "vendor_sign_mode": "vendor_ar"}
+        resp = client.post(
+            "/api/reconcile",
+            files=[
+                ("sap_file", ("sap_master.csv", sap_bytes, "text/csv")),
+                ("vendor_file", ("ven_cn.csv", ven_bytes, "text/csv")),
+            ],
+            data={"config_json": json.dumps(cfg)},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        totals = body["reco_sheet"]["totals"]
+        self.assertAlmostEqual(totals["our_inv"], 3000.00, places=2)
+        self.assertAlmostEqual(totals["our_cn"], -500.00, places=2)
+        self.assertAlmostEqual(totals["ven_inv"], 3000.00, places=2)
+        self.assertAlmostEqual(totals["ven_cn"], -500.00, places=2)
+        self.assertAlmostEqual(totals["our_net"], 0.00, places=2)
+        self.assertAlmostEqual(totals["ven_net"], 0.00, places=2)
+        self.assertEqual(body["reco_sheet"]["variance_check"], 0.0)
+        self.assertEqual(body["reco_summary"]["unexplained_variance"], 0.0)
+
+    def test_cn_id_col_keywords_and_interactive_adjust(self) -> None:
+        import json
+
+        sap_bytes = "\n".join(
+            [
+                "Document Type,Document Number,Posting Date,Reference,Amount in Local Currency,Withholding Tax Amt",
+                "RE,1001,01-Oct-25,INV-101,-1000.00,0",
+                "KZ,3001,05-Oct-25,3001,700.00,0",
+            ]
+        ).encode("utf-8")
+
+        # Vendor has a CN ID column ("CN No") + a JV row identified by keyword "REBATE-"
+        # Notice CN-999 has NO reference to INV-101, so it starts unlinked (-300 in Vendor CN).
+        ven_bytes = "\n".join(
+            [
+                "Date,Vch Type,Vch No.,Reference,Debit,Credit,CN No",
+                "01-Oct-25,Sales,INV-101,INV-101,1000.00,0.00,",
+                "03-Oct-25,Journal,REBATE-999,,0.00,300.00,CN-999",
+                "05-Oct-25,Receipt,REC-1,REC-1,0.00,700.00,",
+            ]
+        ).encode("utf-8")
+
+        client = TestClient(app)
+        cfg = {
+            "vendor_column_map": {"credit_note_ref": 6},
+            "vendor_cn_keywords": ["REBATE-"],
+            "vendor_sign_mode": "vendor_ar",
+        }
+        resp = client.post(
+            "/api/reconcile",
+            files=[
+                ("sap_file", ("sap.csv", sap_bytes, "text/csv")),
+                ("vendor_file", ("ven.csv", ven_bytes, "text/csv")),
+            ],
+            data={"config_json": json.dumps(cfg)},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        report_id = body["report_id"]
+        rows = body["reco_sheet"]["rows"]
+
+        # CN-999 was classified as Credit Note and INV-101 has +300 diff? Wait:
+        # INV-101: our_net = 1000, ven_net = 1000 -> diff_net = 0!
+        # Wait: let's check rows! Actually if INV-101 diff_net = 0, let's test an unlinked CN + Invoice with opposite diff!
+        # Here our_net = 300 (1000 - 700), ven_net = 0 (1000 - 300 - 700), so CN-999 is +300 diff?
+        # Wait: CN-999 has our_cn=0, ven_cn=-300 -> diff_net = +300!
+        cn_idx = next(i for i, r in enumerate(rows) if r["voucher_type"] == "Credit Note")
+        self.assertAlmostEqual(rows[cn_idx]["ven_cn"], -300.00, places=2)
+        self.assertEqual(body["reco_sheet"]["variance_check"], 0.0)
+
+        # Now test interactive adjustment endpoint on an unlinked CN (-300) vs Vendor-only Invoice (+300? No, Our-only Invoice +300!)
+        sap2 = "\n".join(
+            [
+                "Document Type,Document Number,Posting Date,Reference,Amount in Local Currency,Withholding Tax Amt",
+                "RE,1001,01-Oct-25,INV-101,-1000.00,0",
+                "RE,1002,02-Oct-25,INV-102,-300.00,0",
+            ]
+        ).encode("utf-8")
+        ven2 = "\n".join(
+            [
+                "Date,Vch Type,Vch No.,Reference,Debit,Credit,CN No",
+                "01-Oct-25,Sales,INV-101,INV-101,1000.00,0.00,",
+                "03-Oct-25,Journal,REBATE-999,,0.00,300.00,CN-999",
+            ]
+        ).encode("utf-8")
+        resp2 = client.post(
+            "/api/reconcile",
+            files=[
+                ("sap_file", ("sap2.csv", sap2, "text/csv")),
+                ("vendor_file", ("ven2.csv", ven2, "text/csv")),
+            ],
+            data={"config_json": json.dumps(cfg)},
+        )
+        self.assertEqual(resp2.status_code, 200, resp2.text)
+        b2 = resp2.json()
+        rid2 = b2["report_id"]
+        r2 = b2["reco_sheet"]["rows"]
+        inv102_idx = next(i for i, r in enumerate(r2) if r["invoice_no"] == "INV-102")
+        cn_idx2 = next(i for i, r in enumerate(r2) if r["voucher_type"] == "Credit Note")
+        # Before adjust: INV-102 diff_net = +300, CN-999 diff_net = +300 (same sign? Wait: ven_cn = -300 -> ven_net = -300 -> diff_net = 0 - (-300) = +300!)
+        # Wait: SAP KG Credit Note has our_cn = -300 -> diff_net = -300, which offsets INV-102 (+300)!
+        # Let's test SAP KG Credit Note (-300) offsetting Our-only Invoice (+300)!
+        sap3 = "\n".join(
+            [
+                "Document Type,Document Number,Posting Date,Reference,Amount in Local Currency,Withholding Tax Amt",
+                "RE,1001,01-Oct-25,INV-101,-1000.00,0",
+                "RE,1002,02-Oct-25,INV-102,-300.00,0",
+                "KG,2001,03-Oct-25,CN-NO-REF,300.00,0",
+            ]
+        ).encode("utf-8")
+        ven3 = "\n".join(
+            [
+                "Date,Vch Type,Vch No.,Reference,Debit,Credit,CN No",
+                "01-Oct-25,Sales,INV-101,INV-101,1000.00,0.00,",
+            ]
+        ).encode("utf-8")
+        resp3 = client.post(
+            "/api/reconcile",
+            files=[
+                ("sap_file", ("sap3.csv", sap3, "text/csv")),
+                ("vendor_file", ("ven3.csv", ven3, "text/csv")),
+            ],
+            data={"config_json": json.dumps({"vendor_sign_mode": "vendor_ar"})},
+        )
+        self.assertEqual(resp3.status_code, 200, resp3.text)
+        b3 = resp3.json()
+        rid3 = b3["report_id"]
+        r3 = b3["reco_sheet"]["rows"]
+        inv102_i = next(i for i, r in enumerate(r3) if r["invoice_no"] == "INV-102")
+        cn_i = next(i for i, r in enumerate(r3) if r["voucher_type"] == "Credit Note")
+        adj = client.post(
+            f"/api/adjust-reco/{rid3}",
+            json={"adjustments": [{"cn_row_idx": cn_i, "target_row_idx": inv102_i}]},
+        )
+        self.assertEqual(adj.status_code, 200, adj.text)
+        adj_sheet = adj.json()["reco_sheet"]
+        self.assertEqual(adj_sheet["variance_check"], 0.0)
+        self.assertAlmostEqual(adj_sheet["totals"]["offset"], 0.0, places=2)
+        self.assertAlmostEqual(adj_sheet["rows"][inv102_i]["offset"], -300.0, places=2)
+        self.assertAlmostEqual(adj_sheet["rows"][cn_i]["offset"], 300.0, places=2)
+        self.assertAlmostEqual(adj_sheet["action_grand_total"], 0.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

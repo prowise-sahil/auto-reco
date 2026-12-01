@@ -194,9 +194,11 @@ def build_reco_statement(
         )
 
     def _ven_invoice_amounts(v_list: list[dict[str, Any]]) -> tuple[float, float, float, float]:
-        v_inv_val = round(sum(-v["net_amount"] for v in v_list), 2)
+        # v["net_amount"] already includes inline_cn adjustment (+inline_cn), so gross invoice = -v["net_amount"] + inline_cn
+        v_inline_cn = round(sum(v.get("inline_cn", 0.0) for v in v_list), 2)
+        v_inv_val = round(sum(-v["net_amount"] for v in v_list) + v_inline_cn, 2)
         v_cn_val = round(
-            sum(-cn["net_amount"] for v in v_list for cn in linked_cn_by_ven_inv.get(v["id"], [])),
+            sum(-cn["net_amount"] for v in v_list for cn in linked_cn_by_ven_inv.get(v["id"], [])) - v_inline_cn,
             2,
         )
         v_inline_tds = round(sum(v.get("inline_tds", 0.0) for v in v_list), 2)
@@ -599,10 +601,33 @@ def build_reco_statement(
                 used_small.add(j)
                 break
 
+
     # ------------------------------------------------------------------
     # CLASSIFY REMAINING DIFF (diff_net + offset) INTO 12 RECO ACTION COLUMNS
     # ------------------------------------------------------------------
+    totals, action_grand_total = _recompute_actions_and_totals(rows, roundoff_tolerance)
+
+    # Strip internal _meta before JSON serialization
+    clean_rows = [{k: v for k, v in r.items() if k != "_meta"} for r in rows]
+
+    return {
+        "our_label": resolved_our_label,
+        "vendor_label": resolved_ven_label,
+        "action_columns": ACTION_COLUMNS,
+        "rows": clean_rows,
+        "totals": totals,
+        "action_grand_total": action_grand_total,
+        "variance_check": round(totals["diff_net"] - action_grand_total, 2),
+    }
+
+
+def _recompute_actions_and_totals(
+    rows: list[dict[str, Any]],
+    roundoff_tolerance: float = 5.0,
+) -> tuple[dict[str, Any], float]:
+    """Classify each row's remaining (diff_net + offset) into the 12 action columns and compute totals."""
     for r in rows:
+        r["actions"] = {col: 0.0 for col in ACTION_COLUMNS}
         eff = round(r["diff_net"] + r["offset"], 2)
         if abs(eff) <= 0.005:
             continue
@@ -701,7 +726,6 @@ def build_reco_statement(
             else:
                 acts["Aditional entry in vendor"] = eff
 
-    # Compute exact totals row
     totals = {
         "our_inv": round(sum(r["our_inv"] for r in rows), 2),
         "our_pay": round(sum(r["our_pay"] for r in rows), 2),
@@ -722,15 +746,43 @@ def build_reco_statement(
         "actions": {col: round(sum(r["actions"][col] for r in rows), 2) for col in ACTION_COLUMNS},
     }
     action_grand_total = round(sum(totals["actions"].values()), 2)
+    return totals, action_grand_total
 
-    # Strip internal _meta before JSON serialization
-    clean_rows = [{k: v for k, v in r.items() if k != "_meta"} for r in rows]
 
+def apply_manual_cn_adjustments(
+    reco_sheet: dict[str, Any],
+    adjustments: list[dict[str, Any]],
+    roundoff_tolerance: float = 5.0,
+) -> dict[str, Any]:
+    """Apply interactive zero-sum Credit Note -> Target Invoice offsets and recompute action buckets."""
+    rows = [dict(r, actions=dict(r.get("actions") or {})) for r in reco_sheet.get("rows", [])]
+    n = len(rows)
+    for adj in adjustments:
+        cn_idx = int(adj["cn_row_idx"])
+        tgt_idx = int(adj["target_row_idx"])
+        if not (0 <= cn_idx < n and 0 <= tgt_idx < n) or cn_idx == tgt_idx:
+            raise ValueError("Invalid row selection for Credit Note adjustment.")
+        cn_row = rows[cn_idx]
+        tgt_row = rows[tgt_idx]
+        cn_eff = round(cn_row["diff_net"] + cn_row["offset"], 2)
+        tgt_eff = round(tgt_row["diff_net"] + tgt_row["offset"], 2)
+        if abs(cn_eff) <= 0.005 or abs(tgt_eff) <= 0.005:
+            raise ValueError("Selected row already has 0.00 remaining difference.")
+        if cn_eff * tgt_eff > 0:
+            raise ValueError("Credit Note and Target Invoice must have opposite-sign remaining differences to offset.")
+        req_amt = adj.get("amount")
+        max_mag = min(abs(cn_eff), abs(tgt_eff))
+        mag = round(min(abs(float(req_amt)), max_mag), 2) if req_amt is not None else round(max_mag, 2)
+        if mag <= 0.005:
+            continue
+        delta_cn = -mag if cn_eff > 0 else mag
+        cn_row["offset"] = round(cn_row["offset"] + delta_cn, 2)
+        tgt_row["offset"] = round(tgt_row["offset"] - delta_cn, 2)
+
+    totals, action_grand_total = _recompute_actions_and_totals(rows, roundoff_tolerance)
     return {
-        "our_label": resolved_our_label,
-        "vendor_label": resolved_ven_label,
-        "action_columns": ACTION_COLUMNS,
-        "rows": clean_rows,
+        **reco_sheet,
+        "rows": rows,
         "totals": totals,
         "action_grand_total": action_grand_total,
         "variance_check": round(totals["diff_net"] - action_grand_total, 2),

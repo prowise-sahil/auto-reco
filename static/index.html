@@ -1095,6 +1095,11 @@
 
         <div class="map-grid" id="colMapSelects"></div>
 
+        <div class="field" style="margin:8px 0 10px;">
+          <label for="mapCnKeywords">Credit Note ID / Narration Keywords (comma-separated, optional — e.g. <code>CN-, CRN, CM/, CREDIT NOTE</code>)</label>
+          <input type="text" id="mapCnKeywords" placeholder="Any row whose Voucher No., Ref, or Particulars contains these keywords is treated as Credit Note" />
+        </div>
+
         <div id="docTypeMapWrap" style="margin:10px 0;">
           <div style="font-size:13px;font-weight:700;margin-bottom:6px;">Document Type &rarr; Canonical Category Mapping</div>
           <div class="table-wrap" style="max-height:190px;">
@@ -1131,11 +1136,37 @@
     </div>
   </div>
 
+  <!-- Interactive Credit Note Adjustment Modal -->
+  <div class="modal-backdrop" id="cnAdjustModal">
+    <div class="modal" style="max-width:760px;">
+      <div class="modal-head">
+        <h2>Link / Adjust Credit Note to Invoice</h2>
+        <button class="btn btn-outline btn-sm" type="button" onclick="closeCnAdjustModal()">Close</button>
+      </div>
+      <div class="modal-body">
+        <div id="cnAdjSourceInfo" class="alert alert-info show" style="margin-bottom:12px;"></div>
+        <div class="field" style="margin-bottom:10px;">
+          <label for="cnAdjTargetSelect">Select Target Invoice / Row to Offset Against (opposite-sign difference)</label>
+          <select id="cnAdjTargetSelect"></select>
+        </div>
+        <div class="field" style="margin-bottom:6px;">
+          <label for="cnAdjAmount">Offset Amount (leave blank or keep default to apply max matching amount)</label>
+          <input type="number" id="cnAdjAmount" step="0.01" min="0.01" />
+        </div>
+        <div id="cnAdjError" style="color:var(--red);font-size:12px;margin-top:6px;"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-outline" onclick="closeCnAdjustModal()">Cancel</button>
+        <button type="button" class="btn btn-primary" id="btnApplyCnAdj" onclick="applyCnAdjustment()">Apply Credit Note Offset</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     const state = {
       files: { sap: [], dyn: null, ven: null },
       validity: { sap: null, dyn: true, ven: null },
-      vendorOverride: { sheet_name: null, header_row: null, column_map: null, sign_mode: "auto", doc_type_overrides: {} },
+      vendorOverride: { sheet_name: null, header_row: null, column_map: null, sign_mode: "auto", doc_type_overrides: {}, cn_keywords: [] },
       preflight: null,
       lastInspect: null,
       lastResult: null,
@@ -1446,6 +1477,7 @@
         vendor_column_map: state.vendorOverride.column_map,
         vendor_sign_mode: state.vendorOverride.sign_mode || "auto",
         vendor_doc_type_overrides: state.vendorOverride.doc_type_overrides || {},
+        vendor_cn_keywords: state.vendorOverride.cn_keywords || [],
         use_cutoff: useCutoff,
         cutoff_date: cutoffVal,
         payment_date_tolerance_days: Number($("cfgPayTol").value || 15),
@@ -1575,6 +1607,7 @@
         column_map: mp.column_map || null,
         sign_mode: mp.sign_mode || "auto",
         doc_type_overrides: mp.doc_type_overrides || {},
+        cn_keywords: mp.cn_keywords || [],
       };
       showInfo(`Applied saved format profile "${mp.label}". Re-verifying...`);
       await validateSlot("ven");
@@ -1854,7 +1887,12 @@
               <tr>
                 <td class="sticky-1"><span class="pill ${typeDisp === "SAP" ? "pill-indigo" : typeDisp === "Dynamic" ? "pill-amber" : "pill-gray"}">${escHtml(typeDisp)}</span></td>
                 <td class="sticky-2">${escHtml(r.voucher_type)}</td>
-                <td class="sticky-3 mono">${escHtml(r.invoice_no || "-")}</td>
+                <td class="sticky-3 mono">
+                  ${escHtml(r.invoice_no || "-")}
+                  ${r.voucher_type === "Credit Note" && Math.abs((r.diff_net || 0) + (r.offset || 0)) > 0.01
+                    ? `<button type="button" class="btn btn-outline btn-sm" style="margin-left:6px;padding:1px 6px;font-size:11px;" onclick="openCnAdjustModal(${rows.indexOf(r)})">Link CN</button>`
+                    : ""}
+                </td>
                 <td class="num">${fmtBlank(r.our_inv)}</td>
                 <td class="num">${fmtBlank(r.our_pay)}</td>
                 <td class="num">${fmtBlank(r.our_cn)}</td>
@@ -2210,6 +2248,8 @@
       ["amount", "Single Amount (if no Dr/Cr)"],
       ["drcr", "Dr/Cr Tag Column"],
       ["tds", "Explicit TDS Column"],
+      ["credit_note", "Credit Note Amt (Optional)"],
+      ["credit_note_ref", "Credit Note ID / Ref Col"],
     ];
 
     const DOC_TYPE_CATEGORIES = [
@@ -2224,13 +2264,15 @@
       if (event) event.stopPropagation();
       if (!state.files.ven) return;
       $("profileSaveNote").textContent = "";
+      $("mapCnKeywords").value = (state.vendorOverride.cn_keywords || []).join(", ");
       $("mapperModal").classList.add("open");
       await fetchVendorInspection(
         state.vendorOverride.sheet_name,
         state.vendorOverride.header_row,
         state.vendorOverride.column_map,
         state.vendorOverride.sign_mode || "auto",
-        state.vendorOverride.doc_type_overrides || {}
+        state.vendorOverride.doc_type_overrides || {},
+        state.vendorOverride.cn_keywords || []
       );
     };
 
@@ -2243,7 +2285,8 @@
       const hdr = Number($("mapHeaderRow").value) || null;
       const signMode = $("mapSignMode").value;
       const dtOv = collectDocTypeOverrides();
-      await fetchVendorInspection(sheet, hdr, null, signMode, dtOv);
+      const cnKws = parseCsvList($("mapCnKeywords").value);
+      await fetchVendorInspection(sheet, hdr, null, signMode, dtOv, cnKws);
     };
 
     function collectDocTypeOverrides() {
@@ -2255,7 +2298,7 @@
       return ov;
     }
 
-    async function fetchVendorInspection(sheet = null, headerRow = null, colMap = null, signMode = "auto", docTypeOverrides = {}) {
+    async function fetchVendorInspection(sheet = null, headerRow = null, colMap = null, signMode = "auto", docTypeOverrides = {}, cnKeywords = []) {
       const fd = new FormData();
       fd.append("vendor_file", state.files.ven);
       if (sheet) fd.append("sheet_name", sheet);
@@ -2264,6 +2307,9 @@
       fd.append("sign_mode", signMode);
       if (docTypeOverrides && Object.keys(docTypeOverrides).length) {
         fd.append("doc_type_overrides_json", JSON.stringify(docTypeOverrides));
+      }
+      if (cnKeywords && cnKeywords.length) {
+        fd.append("cn_keywords_json", JSON.stringify(cnKeywords));
       }
 
       const res = await fetch("/api/inspect-vendor", { method: "POST", body: fd });
@@ -2351,6 +2397,7 @@
         column_map: colMap,
         sign_mode: $("mapSignMode").value || "auto",
         doc_type_overrides: collectDocTypeOverrides(),
+        cn_keywords: parseCsvList($("mapCnKeywords").value),
       };
       const res = await fetch("/api/profiles", {
         method: "POST",
@@ -2374,11 +2421,99 @@
         column_map: colMap,
         sign_mode: $("mapSignMode").value || "auto",
         doc_type_overrides: collectDocTypeOverrides(),
+        cn_keywords: parseCsvList($("mapCnKeywords").value),
       };
       closeMapper();
       const ok = await validateSlot("ven");
       if (ok) {
         showInfo("Vendor mapping verified! Review the Preflight card and click '2. Confirm & Run Reco'.");
+      }
+    };
+
+    // Interactive Credit Note Adjustment Modal
+    let _cnAdjRowIdx = null;
+    window.openCnAdjustModal = function (filteredIdx) {
+      const rsh = state.lastResult?.reco_sheet;
+      if (!rsh) return;
+      const allRows = rsh.rows || [];
+      const q = state.search.trim().toLowerCase();
+      const visibleRows = !q
+        ? allRows
+        : allRows.filter((r) => `${r.type} ${r.voucher_type} ${r.invoice_no}`.toLowerCase().includes(q));
+      const picked = visibleRows[filteredIdx] || allRows[filteredIdx];
+      const realIdx = allRows.indexOf(picked);
+      if (realIdx < 0) return;
+
+      _cnAdjRowIdx = realIdx;
+      const cnEff = Math.round((picked.diff_net + picked.offset) * 100) / 100;
+      $("cnAdjSourceInfo").innerHTML =
+        `<strong>${escHtml(picked.type)} &bull; ${escHtml(picked.voucher_type)} &bull; ${escHtml(picked.invoice_no || "(No Ref)")}</strong>` +
+        `<br/>Remaining Unadjusted Diff: <strong>${fmtNum(cnEff)}</strong>`;
+      $("cnAdjError").textContent = "";
+
+      const candidates = allRows
+        .map((r, idx) => ({ r, idx, eff: Math.round((r.diff_net + r.offset) * 100) / 100 }))
+        .filter((x) => x.idx !== realIdx && Math.abs(x.eff) > 0.005 && (x.eff * cnEff < 0))
+        .sort((a, b) => Math.abs(Math.abs(a.eff) - Math.abs(cnEff)) - Math.abs(Math.abs(b.eff) - Math.abs(cnEff)));
+
+      const sel = $("cnAdjTargetSelect");
+      if (!candidates.length) {
+        sel.innerHTML = `<option value="">No opposite-sign rows available to offset</option>`;
+        $("btnApplyCnAdj").disabled = true;
+        $("cnAdjAmount").value = "";
+      } else {
+        sel.innerHTML = candidates
+          .map(
+            (c) =>
+              `<option value="${c.idx}" data-eff="${c.eff}">${escHtml(c.r.type)} | ${escHtml(c.r.voucher_type)} | ${escHtml(c.r.invoice_no || "-")} (Diff: ${fmtNum(c.eff)})</option>`
+          )
+          .join("");
+        $("btnApplyCnAdj").disabled = false;
+        const firstMax = Math.min(Math.abs(cnEff), Math.abs(candidates[0].eff));
+        $("cnAdjAmount").value = firstMax.toFixed(2);
+        sel.onchange = () => {
+          const opt = sel.options[sel.selectedIndex];
+          const tEff = Math.abs(Number(opt?.getAttribute("data-eff") || 0));
+          $("cnAdjAmount").value = Math.min(Math.abs(cnEff), tEff).toFixed(2);
+        };
+      }
+      $("cnAdjustModal").classList.add("open");
+    };
+
+    window.closeCnAdjustModal = function () {
+      $("cnAdjustModal").classList.remove("open");
+      _cnAdjRowIdx = null;
+    };
+
+    window.applyCnAdjustment = async function () {
+      if (_cnAdjRowIdx === null || !state.lastResult?.report_id) return;
+      const tgtIdx = Number($("cnAdjTargetSelect").value);
+      if (Number.isNaN(tgtIdx)) return;
+      const amtVal = Number($("cnAdjAmount").value) || null;
+      const btn = $("btnApplyCnAdj");
+      btn.disabled = true;
+      $("cnAdjError").textContent = "";
+      try {
+        const res = await fetch(`/api/adjust-reco/${state.lastResult.report_id}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            adjustments: [{ cn_row_idx: _cnAdjRowIdx, target_row_idx: tgtIdx, amount: amtVal }],
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          $("cnAdjError").textContent = data.detail || "Could not apply adjustment.";
+          return;
+        }
+        state.lastResult.reco_sheet = data.reco_sheet;
+        closeCnAdjustModal();
+        renderResults(state.lastResult);
+        showInfo(`Credit Note offset applied (Variance Check: ${fmtNum(data.reco_sheet.variance_check)}). Excel & Reco CSV exports updated.`);
+      } catch (err) {
+        $("cnAdjError").textContent = err.message;
+      } finally {
+        btn.disabled = false;
       }
     };
 
