@@ -1131,7 +1131,7 @@
       </div>
       <div class="modal-foot">
         <button type="button" class="btn btn-outline" onclick="closeMapper()">Cancel</button>
-        <button type="button" class="btn btn-primary" onclick="applyMapperAndRun()">Apply Mapping &amp; Re-Verify</button>
+        <button type="button" class="btn btn-primary" id="btnApplyMapper" onclick="applyMapperAndRun()">Apply Mapping &amp; Re-Verify</button>
       </div>
     </div>
   </div>
@@ -2280,13 +2280,26 @@
       $("mapperModal").classList.remove("open");
     };
 
+    function collectColMapFromModal() {
+      const colMap = {};
+      MAP_ROLES.forEach(([role]) => {
+        const el = $(`colMap_${role}`);
+        if (el) {
+          const v = el.value;
+          colMap[role] = v === "" ? null : Number(v);
+        }
+      });
+      return colMap;
+    }
+
     window.refreshVendorPreview = async function () {
       const sheet = $("mapSheet").value;
       const hdr = Number($("mapHeaderRow").value) || null;
       const signMode = $("mapSignMode").value;
       const dtOv = collectDocTypeOverrides();
       const cnKws = parseCsvList($("mapCnKeywords").value);
-      await fetchVendorInspection(sheet, hdr, null, signMode, dtOv, cnKws);
+      const colMap = $("colMapSelects").children.length ? collectColMapFromModal() : null;
+      await fetchVendorInspection(sheet, hdr, colMap, signMode, dtOv, cnKws);
     };
 
     function collectDocTypeOverrides() {
@@ -2410,23 +2423,28 @@
     };
 
     window.applyMapperAndRun = async function () {
-      const colMap = {};
-      MAP_ROLES.forEach(([role]) => {
-        const v = $(`colMap_${role}`).value;
-        colMap[role] = v === "" ? null : Number(v);
-      });
-      state.vendorOverride = {
-        sheet_name: $("mapSheet").value || null,
-        header_row: Number($("mapHeaderRow").value) || null,
-        column_map: colMap,
-        sign_mode: $("mapSignMode").value || "auto",
-        doc_type_overrides: collectDocTypeOverrides(),
-        cn_keywords: parseCsvList($("mapCnKeywords").value),
-      };
-      closeMapper();
-      const ok = await validateSlot("ven");
-      if (ok) {
-        showInfo("Vendor mapping verified! Review the Preflight card and click '2. Confirm & Run Reco'.");
+      const btn = $("btnApplyMapper");
+      const origTxt = btn ? btn.textContent : "Apply Mapping & Re-Verify";
+      if (btn) { btn.disabled = true; btn.textContent = "Applying & Verifying..."; }
+      try {
+        const colMap = collectColMapFromModal();
+        state.vendorOverride = {
+          sheet_name: $("mapSheet").value || null,
+          header_row: Number($("mapHeaderRow").value) || null,
+          column_map: colMap,
+          sign_mode: $("mapSignMode").value || "auto",
+          doc_type_overrides: collectDocTypeOverrides(),
+          cn_keywords: parseCsvList($("mapCnKeywords").value),
+        };
+        const ok = await validateSlot("ven");
+        if (ok) {
+          closeMapper();
+          showInfo("Vendor mapping verified! Review the Preflight card and click '2. Confirm & Run Reco'.");
+        }
+      } catch (err) {
+        showError(err?.message || "Failed to apply mapping and re-verify.");
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = origTxt; }
       }
     };
 

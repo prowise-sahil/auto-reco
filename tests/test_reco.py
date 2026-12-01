@@ -766,6 +766,28 @@ class TestVendorRecoFormats(unittest.TestCase):
         self.assertEqual(csv_resp.status_code, 200)
         self.assertIn("Total", csv_resp.text)
 
+    def test_fuzzy_vendor_doc_type_credit_and_reversal(self) -> None:
+        from backend.parsers import parse_vendor_file
+
+        ven_bytes = "\n".join(
+            [
+                "Date,Vch Type,Vch No.,Reference,Debit,Credit",
+                "01-Oct-25,Invoice,INV-1,INV-1,1000.00,0.00",
+                "02-Oct-25,Credit,CR-1,INV-1,0.00,200.00",
+                "03-Oct-25,reversal,REV-1,INV-1,0.00,100.00",
+                "04-Oct-25,Credt Note,CN-1,INV-1,0.00,50.00",
+                "05-Oct-25,Receipt,REC-1,REC-1,0.00,650.00",
+            ]
+        ).encode("utf-8")
+
+        parsed = parse_vendor_file(ven_bytes, "fuzzy_vtypes.csv")
+        cats = {e["vch_type"]: e["category"] for e in parsed["entries"]}
+        self.assertEqual(cats["Invoice"], "Invoice")
+        self.assertEqual(cats["Credit"], "Credit/TDS Note")
+        self.assertEqual(cats["reversal"], "Credit/TDS Note")
+        self.assertEqual(cats["Credt Note"], "Credit/TDS Note")
+        self.assertEqual(cats["Receipt"], "Payment")
+
 
 if __name__ == "__main__":
     unittest.main()

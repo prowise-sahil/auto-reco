@@ -6,6 +6,8 @@ import datetime as dt
 import re
 from typing import Any
 
+from rapidfuzz import fuzz
+
 from .utils import (
     extract_invoice_tokens,
     format_date_iso,
@@ -1210,7 +1212,11 @@ def _determine_sign_mode(
         dr, cr = t["debit"], t["credit"]
 
         is_non_invoice_type = any(
-            k in vt_raw for k in ("receipt", "rcpt", "payment", "credit memo", "credit note", "debit memo", "debit note", "adjust", "tds", "journal", "jv")
+            k in vt_raw
+            for k in (
+                "receipt", "rcpt", "payment", "credit", "debit note", "debit memo",
+                "reversal", "return", "adjust", "tds", "journal", "jv",
+            )
         )
         is_invoice_type = (
             any(k in vt for k in ("sales", "sale", "invoice", "bill"))
@@ -1224,7 +1230,13 @@ def _determine_sign_mode(
             elif cr > 0 and dr == 0:
                 sales_cr += 1
 
-        if any(k in vt for k in ("receipt", "rcpt", "payment", "bank", "tds", "neft", "rtgs", "credit memo", "credit note")):
+        if any(
+            k in vt
+            for k in (
+                "receipt", "rcpt", "payment", "bank", "tds", "neft", "rtgs",
+                "credit memo", "credit note", "reversal",
+            )
+        ) or vt_raw.strip() == "credit":
             if cr > 0 and dr == 0:
                 rcpt_cr += 1
             elif dr > 0 and cr == 0:
@@ -1263,6 +1275,49 @@ def _determine_sign_mode(
         )
 
     return chosen, warnings
+
+
+_CN_EXACT_TOKENS = {
+    "credit", "credit note", "credit memo", "cr note", "cr memo", "cn",
+    "debit note", "debit memo", "dr note", "dn", "sales return", "reversal", "rebate",
+}
+_CN_FUZZY_PROTOS = ("credit note", "credit memo", "credit", "debit note", "debit memo", "sales return", "reversal", "rebate")
+_INV_FUZZY_PROTOS = ("invoice", "tax invoice", "sales invoice", "purchase invoice", "sales", "bill")
+_PAY_FUZZY_PROTOS = ("receipt", "payment", "bank receipt", "cash receipt", "remittance", "collection")
+
+
+def _fuzzy_classify_vendor_vtype(vtype_raw: str, particulars: str) -> str | None:
+    """Fuzzy + keyword classification for vendor Document/Voucher Types."""
+    vt_norm = _norm_header(vtype_raw)
+    vt_words = set(vt_norm.split())
+    combined = f"{vt_norm} {_norm_header(particulars)}".strip()
+
+    # 1. Credit / Debit Note / Reversal (check standalone 'credit' or phrases before Invoice/Payment!)
+    if (
+        vt_norm in _CN_EXACT_TOKENS
+        or any(k in vt_norm for k in ("credit memo", "debit memo", "credit note", "debit note", "sales return", "reversal", "rebate"))
+        or "credit" in vt_words
+        or any(k in combined for k in ("credit memo", "debit memo", "credit note", "debit note", "sales return"))
+    ):
+        return "Credit/TDS Note"
+    if vt_norm and max(fuzz.ratio(vt_norm, p) for p in _CN_FUZZY_PROTOS) >= 80:
+        return "Credit/TDS Note"
+
+    # 2. Invoice (exclude receipt/payment)
+    if (
+        any(k in combined for k in ("sales", "invoice", "bill"))
+        and not any(k in combined for k in ("receipt", "payment"))
+    ) or (vt_norm and max(fuzz.ratio(vt_norm, p) for p in _INV_FUZZY_PROTOS) >= 82):
+        return "Invoice"
+
+    # 3. Payment / Receipt
+    if (
+        any(k in combined for k in ("receipt", "rcpt", "payment", "bank", "kotak", "hdfc", "icici", "sbi", "cash", "neft", "rtgs", "imps", "upi"))
+        or (vt_norm and max(fuzz.ratio(vt_norm, p) for p in _PAY_FUZZY_PROTOS) >= 80)
+    ):
+        return "Payment"
+
+    return None
 
 
 def parse_vendor_file(
@@ -1621,8 +1676,6 @@ def parse_vendor_file(
             and not any(k in t["particulars"].lower() for k in ("receipt", "bank", "kotak", "hdfc", "icici", "sbi", "cash"))
         ) or ("tds" in vt_lower and vtype_raw_str.lower() in {"journal", "jv", "tds", ""}):
             category = "TDS Journal"
-        elif any(k in vt_lower for k in ("credit memo", "debit memo", "credit note", "debit note", "sales return")):
-            category = "Credit/TDS Note"
         elif t.get("cn_ref"):
             category = "Credit/TDS Note"
         elif norm_cn_kw and any(
@@ -1632,14 +1685,14 @@ def parse_vendor_file(
             category = "Credit/TDS Note"
         elif t["debit"] == 0 and t["credit"] == 0 and t.get("cn_col", 0.0) != 0:
             category = "Credit/TDS Note"
-        elif any(k in vt_lower for k in ("sales", "invoice", "bill")) and not any(k in vt_lower for k in ("receipt", "payment")):
-            category = "Invoice"
-        elif any(k in vt_lower for k in ("receipt", "payment", "bank", "kotak", "hdfc", "icici", "sbi", "cash")):
-            category = "Payment"
         else:
-            if vtype_raw_str:
-                unclassified_vtypes.add(vtype_raw_str)
-            category = "Invoice" if net_amt < 0 else "Payment"
+            fuzzy_cat = _fuzzy_classify_vendor_vtype(vtype_raw_str, t["particulars"])
+            if fuzzy_cat is not None:
+                category = fuzzy_cat
+            else:
+                if vtype_raw_str:
+                    unclassified_vtypes.add(vtype_raw_str)
+                category = "Invoice" if net_amt < 0 else "Payment"
 
         bd = doc_type_breakdown.setdefault(
             vtype_raw_str or "(Blank)",
