@@ -1890,7 +1890,7 @@
                 <td class="sticky-3 mono">
                   ${escHtml(r.invoice_no || "-")}
                   ${r.voucher_type === "Credit Note" && Math.abs((r.diff_net || 0) + (r.offset || 0)) > 0.01
-                    ? `<button type="button" class="btn btn-outline btn-sm" style="margin-left:6px;padding:1px 6px;font-size:11px;" onclick="openCnAdjustModal(${rows.indexOf(r)})">Link CN</button>`
+                    ? `<button type="button" class="btn btn-outline btn-sm" style="margin-left:6px;padding:1px 6px;font-size:11px;" onclick="openCnAdjustModal(${rsh.rows.indexOf(r)})">Link CN</button>`
                     : ""}
                 </td>
                 <td class="num">${fmtBlank(r.our_inv)}</td>
@@ -2432,17 +2432,12 @@
 
     // Interactive Credit Note Adjustment Modal
     let _cnAdjRowIdx = null;
-    window.openCnAdjustModal = function (filteredIdx) {
+    window.openCnAdjustModal = function (realIdx) {
       const rsh = state.lastResult?.reco_sheet;
       if (!rsh) return;
       const allRows = rsh.rows || [];
-      const q = state.search.trim().toLowerCase();
-      const visibleRows = !q
-        ? allRows
-        : allRows.filter((r) => `${r.type} ${r.voucher_type} ${r.invoice_no}`.toLowerCase().includes(q));
-      const picked = visibleRows[filteredIdx] || allRows[filteredIdx];
-      const realIdx = allRows.indexOf(picked);
-      if (realIdx < 0) return;
+      const picked = allRows[realIdx];
+      if (!picked) return;
 
       _cnAdjRowIdx = realIdx;
       const cnEff = Math.round((picked.diff_net + picked.offset) * 100) / 100;

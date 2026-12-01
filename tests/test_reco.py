@@ -750,6 +750,22 @@ class TestVendorRecoFormats(unittest.TestCase):
         self.assertAlmostEqual(adj_sheet["rows"][cn_i]["offset"], 300.0, places=2)
         self.assertAlmostEqual(adj_sheet["action_grand_total"], 0.0, places=2)
 
+        # Verify regenerated Excel & Reco CSV downloads reflect the adjusted Offset & TOTAL
+        xlsx_resp = client.get(f"/api/export/{rid3}")
+        self.assertEqual(xlsx_resp.status_code, 200)
+        import io, openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(xlsx_resp.content), data_only=True)
+        ws = wb["Reco"]
+        # Row 4.. are data rows; col 19 is Offset
+        offsets = [ws.cell(row=r, column=19).value for r in range(4, ws.max_row)]
+        self.assertIn(-300.0, offsets)
+        self.assertIn(300.0, offsets)
+        self.assertAlmostEqual(float(ws.cell(row=ws.max_row, column=19).value or 0.0), 0.0, places=2)
+
+        csv_resp = client.get(f"/api/export-reco-csv/{rid3}")
+        self.assertEqual(csv_resp.status_code, 200)
+        self.assertIn("Total", csv_resp.text)
+
 
 if __name__ == "__main__":
     unittest.main()
