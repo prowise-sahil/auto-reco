@@ -750,17 +750,24 @@ class TestVendorRecoFormats(unittest.TestCase):
         self.assertAlmostEqual(adj_sheet["rows"][cn_i]["offset"], 300.0, places=2)
         self.assertAlmostEqual(adj_sheet["action_grand_total"], 0.0, places=2)
 
-        # Verify regenerated Excel & Reco CSV downloads reflect the adjusted Offset & TOTAL
+        # Verify ID columns start from 1 on both sides & regenerated Excel/CSV reflect Offset (col 21) & TOTAL
+        self.assertEqual([r.get("our_id") for r in adj_sheet["rows"]], [1, 2, 3])
+        self.assertEqual([r.get("ven_id") for r in adj_sheet["rows"]], [1, None, None])
+
         xlsx_resp = client.get(f"/api/export/{rid3}")
         self.assertEqual(xlsx_resp.status_code, 200)
         import io, openpyxl
         wb = openpyxl.load_workbook(io.BytesIO(xlsx_resp.content), data_only=True)
         ws = wb["Reco"]
-        # Row 4.. are data rows; col 19 is Offset
-        offsets = [ws.cell(row=r, column=19).value for r in range(4, ws.max_row)]
+        self.assertEqual(ws.cell(row=3, column=4).value, "ID")
+        self.assertEqual(ws.cell(row=3, column=10).value, "ID")
+        self.assertEqual(ws.cell(row=4, column=4).value, 1)
+        self.assertEqual(ws.cell(row=4, column=10).value, 1)
+        # Row 4.. are data rows; col 21 is Offset
+        offsets = [ws.cell(row=r, column=21).value for r in range(4, ws.max_row)]
         self.assertIn(-300.0, offsets)
         self.assertIn(300.0, offsets)
-        self.assertAlmostEqual(float(ws.cell(row=ws.max_row, column=19).value or 0.0), 0.0, places=2)
+        self.assertAlmostEqual(float(ws.cell(row=ws.max_row, column=21).value or 0.0), 0.0, places=2)
 
         csv_resp = client.get(f"/api/export-reco-csv/{rid3}")
         self.assertEqual(csv_resp.status_code, 200)

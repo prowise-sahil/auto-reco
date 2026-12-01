@@ -607,6 +607,36 @@ def build_reco_statement(
     # ------------------------------------------------------------------
     totals, action_grand_total = _recompute_actions_and_totals(rows, roundoff_tolerance)
 
+    # Assign sequential 1-based IDs independently for Our Books and Vendor sides
+    our_seq = 0
+    ven_seq = 0
+    for r in rows:
+        has_our = (
+            r["type"] in {"Dynamics", "Dynamic", "SAP"}
+            or abs(r["our_inv"]) > 0.005
+            or abs(r["our_pay"]) > 0.005
+            or abs(r["our_cn"]) > 0.005
+            or abs(r["our_tds"]) > 0.005
+        )
+        has_ven = (
+            r["type"] == "Vendor"
+            or abs(r["ven_inv"]) > 0.005
+            or abs(r["ven_pay"]) > 0.005
+            or abs(r["ven_cn"]) > 0.005
+            or abs(r["ven_tds"]) > 0.005
+            or abs(r["ven_net"]) > 0.005
+        )
+        if has_our:
+            our_seq += 1
+            r["our_id"] = our_seq
+        else:
+            r["our_id"] = None
+        if has_ven:
+            ven_seq += 1
+            r["ven_id"] = ven_seq
+        else:
+            r["ven_id"] = None
+
     # Strip internal _meta before JSON serialization
     clean_rows = [{k: v for k, v in r.items() if k != "_meta"} for r in rows]
 
@@ -799,7 +829,7 @@ def export_reco_statement_csv(reco_sheet: dict[str, Any]) -> bytes:
     act_cols = reco_sheet["action_columns"]
 
     # Row 1: Top super-header
-    w.writerow([""] * 19 + ["Reco"] + [""] * (len(act_cols) - 1))
+    w.writerow([""] * 21 + ["Reco"] + [""] * (len(act_cols) - 1))
     # Row 2: Section header aligned cleanly over exact column groups
     w.writerow(
         [
@@ -811,7 +841,9 @@ def export_reco_statement_csv(reco_sheet: dict[str, Any]) -> bytes:
             "",
             "",
             "",
+            "",
             f"As per {ven_lbl}",
+            "",
             "",
             "",
             "",
@@ -831,11 +863,13 @@ def export_reco_statement_csv(reco_sheet: dict[str, Any]) -> bytes:
             "Type",
             "Voucher Type",
             "Invoice No.",
+            "ID",
             "Invoice Value",
             "Payment",
             "Credit note",
             "TDS With Held",
             "Net Amount",
+            "ID",
             "Invoice Value",
             "Payments",
             "Credit note",
@@ -863,11 +897,13 @@ def export_reco_statement_csv(reco_sheet: dict[str, Any]) -> bytes:
                 "Dynamic" if r["type"] == "Dynamics" else r["type"],
                 r["voucher_type"],
                 r["invoice_no"],
+                "" if r.get("our_id") is None else r["our_id"],
                 _fmt(r["our_inv"]),
                 _fmt(r["our_pay"]),
                 _fmt(r["our_cn"]),
                 _fmt(r["our_tds"]),
                 _fmt(r["our_net"], blank_zero=False),
+                "" if r.get("ven_id") is None else r["ven_id"],
                 _fmt(r["ven_inv"]),
                 _fmt(r["ven_pay"]),
                 _fmt(r["ven_cn"]),
@@ -889,11 +925,13 @@ def export_reco_statement_csv(reco_sheet: dict[str, Any]) -> bytes:
             "Total",
             "",
             "",
+            "",
             _fmt(t["our_inv"], blank_zero=False),
             _fmt(t["our_pay"], blank_zero=False),
             _fmt(t["our_cn"], blank_zero=False),
             _fmt(t["our_tds"], blank_zero=False),
             _fmt(t["our_net"], blank_zero=False),
+            "",
             _fmt(t["ven_inv"], blank_zero=False),
             _fmt(t["ven_pay"], blank_zero=False),
             _fmt(t["ven_cn"], blank_zero=False),

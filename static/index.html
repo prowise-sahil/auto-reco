@@ -1850,8 +1850,8 @@
         thead.innerHTML = `
           <tr>
             <th colspan="3" class="grp-part sticky-1">Particulars</th>
-            <th colspan="5" class="grp-aipl">As Per ${escHtml(rsh.our_label)}</th>
-            <th colspan="5" class="grp-ven">As per ${escHtml(rsh.vendor_label)}</th>
+            <th colspan="6" class="grp-aipl">As Per ${escHtml(rsh.our_label)}</th>
+            <th colspan="6" class="grp-ven">As per ${escHtml(rsh.vendor_label)}</th>
             <th colspan="5" class="grp-diff">Difference</th>
             <th class="grp-off">Adj</th>
             ${actCols.length ? `<th colspan="${actSpan}" class="grp-reco">Reco</th>` : ""}
@@ -1860,11 +1860,13 @@
             <th class="grp-part sticky-1">Type</th>
             <th class="grp-part sticky-2">Voucher Type</th>
             <th class="grp-part sticky-3">Invoice No.</th>
+            <th class="grp-aipl num">ID</th>
             <th class="grp-aipl num">Invoice Value</th>
             <th class="grp-aipl num">Payment</th>
             <th class="grp-aipl num">Credit note</th>
             <th class="grp-aipl num">TDS With Held</th>
             <th class="grp-aipl num">Net Amount</th>
+            <th class="grp-ven num">ID</th>
             <th class="grp-ven num">Invoice Value</th>
             <th class="grp-ven num">Payments</th>
             <th class="grp-ven num">Credit note</th>
@@ -1893,11 +1895,13 @@
                     ? `<button type="button" class="btn btn-outline btn-sm" style="margin-left:6px;padding:1px 6px;font-size:11px;" onclick="openCnAdjustModal(${rsh.rows.indexOf(r)})">Link CN</button>`
                     : ""}
                 </td>
+                <td class="num" style="color:var(--subtle);font-weight:600;">${r.our_id ?? ""}</td>
                 <td class="num">${fmtBlank(r.our_inv)}</td>
                 <td class="num">${fmtBlank(r.our_pay)}</td>
                 <td class="num">${fmtBlank(r.our_cn)}</td>
                 <td class="num">${fmtBlank(r.our_tds)}</td>
                 <td class="num" style="font-weight:600;">${fmtNum(r.our_net)}</td>
+                <td class="num" style="color:var(--subtle);font-weight:600;">${r.ven_id ?? ""}</td>
                 <td class="num">${fmtBlank(r.ven_inv)}</td>
                 <td class="num">${fmtBlank(r.ven_pay)}</td>
                 <td class="num">${fmtBlank(r.ven_cn)}</td>
@@ -1927,11 +1931,13 @@
             <td class="sticky-1">Total</td>
             <td class="sticky-2"></td>
             <td class="sticky-3"></td>
+            <td></td>
             <td class="num">${fmtNum(t.our_inv)}</td>
             <td class="num">${fmtNum(t.our_pay)}</td>
             <td class="num">${fmtNum(t.our_cn)}</td>
             <td class="num">${fmtNum(t.our_tds)}</td>
             <td class="num">${fmtNum(t.our_net)}</td>
+            <td></td>
             <td class="num">${fmtNum(t.ven_inv)}</td>
             <td class="num">${fmtNum(t.ven_pay)}</td>
             <td class="num">${fmtNum(t.ven_cn)}</td>

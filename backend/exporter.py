@@ -117,19 +117,19 @@ def _populate_reco_sheet(
     ws: openpyxl.worksheet.worksheet.Worksheet,
     reco_sheet: dict[str, Any],
 ) -> None:
-    """Populate Sheet 1 ('Reco') matching the exact 31-column grouped header template."""
+    """Populate Sheet 1 ('Reco') matching the exact 33-column grouped header template."""
     ws.views.sheetView[0].showGridLines = True
     our_lbl = reco_sheet["our_label"]
     ven_lbl = reco_sheet["vendor_label"]
     act_cols = reco_sheet["action_columns"]
-    total_cols = 19 + len(act_cols)  # 31
+    total_cols = 21 + len(act_cols)  # 33
 
-    # Row 1: Reco super-header over cols 20..31
-    ws.cell(row=1, column=20, value="Reco")
-    ws.merge_cells(start_row=1, start_column=20, end_row=1, end_column=total_cols)
+    # Row 1: Reco super-header over cols 22..33
+    ws.cell(row=1, column=22, value="Reco")
+    ws.merge_cells(start_row=1, start_column=22, end_row=1, end_column=total_cols)
     for c in range(1, total_cols + 1):
         cell = ws.cell(row=1, column=c)
-        if c >= 20:
+        if c >= 22:
             cell.fill = _RECO_FILL
             cell.font = _HEADER_FONT
             cell.alignment = Alignment(horizontal="center", vertical="center")
@@ -138,11 +138,11 @@ def _populate_reco_sheet(
     # Row 2: Section headers
     sections = [
         (1, 3, "Particulars", _HEADER_FILL),
-        (4, 8, f"As Per {our_lbl}", _AIPL_FILL),
-        (9, 13, f"As per {ven_lbl}", _VEN_FILL),
-        (14, 18, "Difference", _DIFF_FILL),
-        (19, 19, "Offset", _HEADER_FILL),
-        (20, total_cols, "Reco Action Items", _RECO_FILL),
+        (4, 9, f"As Per {our_lbl}", _AIPL_FILL),
+        (10, 15, f"As per {ven_lbl}", _VEN_FILL),
+        (16, 20, "Difference", _DIFF_FILL),
+        (21, 21, "Offset", _HEADER_FILL),
+        (22, total_cols, "Reco Action Items", _RECO_FILL),
     ]
     for start_c, end_c, title, fill in sections:
         ws.cell(row=2, column=start_c, value=title)
@@ -161,11 +161,13 @@ def _populate_reco_sheet(
         "Type",
         "Voucher Type",
         "Invoice No.",
+        "ID",
         "Invoice Value",
         "Payment",
         "Credit note",
         "TDS With Held",
         "Net Amount",
+        "ID",
         "Invoice Value",
         "Payments",
         "Credit note",
@@ -183,13 +185,13 @@ def _populate_reco_sheet(
         cell = ws.cell(row=3, column=c_idx, value=h)
         if c_idx <= 3:
             cell.fill = _HEADER_FILL
-        elif c_idx <= 8:
+        elif c_idx <= 9:
             cell.fill = _AIPL_FILL
-        elif c_idx <= 13:
+        elif c_idx <= 15:
             cell.fill = _VEN_FILL
-        elif c_idx <= 18:
+        elif c_idx <= 20:
             cell.fill = _DIFF_FILL
-        elif c_idx == 19:
+        elif c_idx == 21:
             cell.fill = _HEADER_FILL
         else:
             cell.fill = _RECO_FILL
@@ -207,11 +209,13 @@ def _populate_reco_sheet(
             "Dynamic" if r["type"] == "Dynamics" else r["type"],
             r["voucher_type"],
             r["invoice_no"],
+            r.get("our_id"),
             _val_or_none(r["our_inv"]),
             _val_or_none(r["our_pay"]),
             _val_or_none(r["our_cn"]),
             _val_or_none(r["our_tds"]),
             round(r["our_net"], 2),
+            r.get("ven_id"),
             _val_or_none(r["ven_inv"]),
             _val_or_none(r["ven_pay"]),
             _val_or_none(r["ven_cn"]),
@@ -231,10 +235,13 @@ def _populate_reco_sheet(
             cell = ws.cell(row=r_idx, column=c_idx)
             cell.font = _BASE_FONT
             cell.border = _THIN_BORDER
-            if c_idx >= 4:
-                cell.number_format = _CURR_FMT if c_idx in {8, 13, 14, 15, 16, 17, 18, 19} else _BLANK_ZERO_FMT
+            if c_idx in {4, 10}:
+                cell.number_format = "0"
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            elif c_idx >= 5:
+                cell.number_format = _CURR_FMT if c_idx in {9, 15, 16, 17, 18, 19, 20, 21} else _BLANK_ZERO_FMT
                 cell.alignment = Alignment(horizontal="right", vertical="center")
-                if c_idx >= 20 and cell.value is not None:
+                if c_idx >= 22 and cell.value is not None:
                     cell.fill = _WARN_CELL_FILL
                     cell.font = _BOLD_FONT
             else:
@@ -246,11 +253,13 @@ def _populate_reco_sheet(
         "TOTAL",
         "",
         "",
+        "",
         t["our_inv"],
         t["our_pay"],
         t["our_cn"],
         t["our_tds"],
         t["our_net"],
+        "",
         t["ven_inv"],
         t["ven_pay"],
         t["ven_cn"],
@@ -271,7 +280,9 @@ def _populate_reco_sheet(
         cell.fill = _TOTAL_FILL
         cell.font = _BOLD_FONT
         cell.border = _THIN_BORDER
-        if c_idx >= 4:
+        if c_idx in {4, 10}:
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+        elif c_idx >= 5:
             cell.number_format = _CURR_FMT
             cell.alignment = Alignment(horizontal="right", vertical="center")
 
