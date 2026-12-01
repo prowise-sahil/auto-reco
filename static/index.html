@@ -1183,6 +1183,7 @@
     };
 
     const $ = (id) => document.getElementById(id);
+    const parseCsvList = (s) => String(s || "").split(",").map((x) => x.trim()).filter(Boolean);
 
     function escHtml(val) {
       if (val === null || val === undefined) return "";
@@ -1458,7 +1459,6 @@
     setupDropzone("ven");
 
     function buildConfig() {
-      const parseCsvList = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
       const useCutoff = $("cfgUseCutoff").checked;
       const manualCutoff = $("cfgCutoff").value.trim();
       let cutoffVal = null;
