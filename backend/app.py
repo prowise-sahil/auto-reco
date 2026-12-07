@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from .exporter import export_reconciliation_excel
 from .parsers import (
     combine_our_books,
-    parse_dynamic_file,
+    parse_dynamic_or_tally_file,
     parse_sap_files,
     parse_vendor_file,
 )
@@ -102,21 +102,25 @@ async def _parse_inputs_bundle(
     ven_bytes_name: tuple[bytes, str],
     cfg: dict[str, Any],
     strict_vendor: bool = True,
-) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any], dict[str, Any]]:
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any], dict[str, Any]]:
     """Shared parser orchestration for both /api/preflight and /api/reconcile."""
-    sap_parsed = parse_sap_files(
-        sap_items,
-        sheet_name=cfg.get("sap_sheet_name"),
-        exclude_doc_types=cfg.get("exclude_doc_types", ["UK"]),
-        exclude_filter_col=cfg.get("exclude_filter_col"),
-        exclude_filter_values=cfg.get("exclude_filter_values", ["not consider", "not-consider"]),
-        exclude_clearing_ab=bool(cfg.get("exclude_clearing_ab", True)),
-        dedupe_across_sap=bool(cfg.get("dedupe_sap_duplicates", True)),
+    sap_parsed = (
+        parse_sap_files(
+            sap_items,
+            sheet_name=cfg.get("sap_sheet_name"),
+            exclude_doc_types=cfg.get("exclude_doc_types", ["UK"]),
+            exclude_filter_col=cfg.get("exclude_filter_col"),
+            exclude_filter_values=cfg.get("exclude_filter_values", ["not consider", "not-consider"]),
+            exclude_clearing_ab=bool(cfg.get("exclude_clearing_ab", True)),
+            dedupe_across_sap=bool(cfg.get("dedupe_sap_duplicates", True)),
+        )
+        if sap_items
+        else None
     )
 
     dyn_parsed = None
     if dyn_bytes_name is not None:
-        dyn_parsed = parse_dynamic_file(
+        dyn_parsed = parse_dynamic_or_tally_file(
             dyn_bytes_name[0],
             dyn_bytes_name[1],
             sheet_name=cfg.get("dynamic_sheet_name"),
@@ -227,13 +231,14 @@ async def validate_uploaded_file(
             )
 
         raw_bytes, fname = items[0]
-        if role_norm in {"dyn", "dynamic"}:
-            parsed = parse_dynamic_file(
+        if role_norm in {"dyn", "dynamic", "tally"}:
+            parsed = parse_dynamic_or_tally_file(
                 raw_bytes,
                 fname,
                 sheet_name=cfg.get("dynamic_sheet_name"),
                 dynamic_tds_col=cfg.get("dynamic_tds_col"),
             )
+            src_type = parsed.get("source_type", "Dynamics")
             tds_note = (
                 f" • TDS: {parsed['tds_column']} ({parsed['tds_total']:,.2f})"
                 if parsed.get("tds_column")
@@ -243,9 +248,10 @@ async def validate_uploaded_file(
                 {
                     "valid": True,
                     "role": "dynamic",
-                    "summary": f"{parsed['count']} rows • Net {parsed['total']:,.2f}{tds_note}",
+                    "summary": f"[{src_type}] {parsed['count']} rows • Net {parsed['total']:,.2f}{tds_note}",
                     "warnings": parsed.get("warnings", []),
                     "details": {
+                        "source_type": src_type,
                         "tds_column": parsed.get("tds_column"),
                         "tds_total": parsed.get("tds_total", 0.0),
                         "blank_jv_count": parsed.get("blank_jv_count", 0),
@@ -366,24 +372,25 @@ async def inspect_vendor(
 
 @app.post("/api/preflight")
 async def run_preflight_verification(
-    sap_file: list[UploadFile] = File(...),
     vendor_file: UploadFile = File(...),
+    sap_file: list[UploadFile] = File(default=[]),
     dynamic_file: UploadFile | None = File(None),
     config_json: str = Form("{}"),
 ) -> dict[str, Any]:
-    """Stage-1 Semantic Preflight Verification across SAP(s), Dynamic, and Vendor before Reconcile."""
+    """Stage-1 Semantic Preflight Verification across SAP(s)/Dynamic/Tally and Vendor before Reconcile."""
     try:
         cfg = _parse_cfg(config_json)
         sap_items = await _read_upload_items(sap_file, "SAP")
-        if not sap_items:
-            raise ValueError("At least one SAP file is required.")
 
         dyn_item = None
         if dynamic_file is not None and dynamic_file.filename:
             d_bytes = await dynamic_file.read()
             if not d_bytes or not d_bytes.strip():
-                raise ValueError(f"Uploaded Dynamic file '{dynamic_file.filename}' is empty (0 bytes).")
+                raise ValueError(f"Uploaded Dynamic/Tally file '{dynamic_file.filename}' is empty (0 bytes).")
             dyn_item = (d_bytes, dynamic_file.filename)
+
+        if not sap_items and dyn_item is None:
+            raise ValueError("Please upload at least one 'Our Books' file (SAP or Dynamic / Tally) along with the Vendor Statement.")
 
         v_bytes = await vendor_file.read()
         if not v_bytes or not v_bytes.strip():
@@ -404,12 +411,12 @@ async def run_preflight_verification(
 
 @app.post("/api/reconcile")
 async def run_reconciliation(
-    sap_file: list[UploadFile] = File(...),
     vendor_file: UploadFile = File(...),
+    sap_file: list[UploadFile] = File(default=[]),
     dynamic_file: UploadFile | None = File(None),
     config_json: str = Form("{}"),
 ) -> dict[str, Any]:
-    """Combine SAP(s) + Dynamic, remove duplicates, verify & parse Vendor, reconcile, and stage exports."""
+    """Combine SAP(s) / Dynamic / Tally, remove duplicates, verify & parse Vendor, reconcile, and stage exports."""
     try:
         cfg = _parse_cfg(config_json)
     except ValueError as exc:
@@ -417,15 +424,16 @@ async def run_reconciliation(
 
     try:
         sap_items = await _read_upload_items(sap_file, "SAP")
-        if not sap_items:
-            raise ValueError("At least one SAP file is required.")
 
         dyn_item = None
         if dynamic_file is not None and dynamic_file.filename:
             d_bytes = await dynamic_file.read()
             if not d_bytes or not d_bytes.strip():
-                raise ValueError(f"Uploaded Dynamic file '{dynamic_file.filename}' is empty (0 bytes).")
+                raise ValueError(f"Uploaded Dynamic/Tally file '{dynamic_file.filename}' is empty (0 bytes).")
             dyn_item = (d_bytes, dynamic_file.filename)
+
+        if not sap_items and dyn_item is None:
+            raise ValueError("Please upload at least one 'Our Books' file (SAP or Dynamic / Tally) along with the Vendor Statement.")
 
         v_bytes = await vendor_file.read()
         if not v_bytes or not v_bytes.strip():
@@ -494,7 +502,9 @@ async def run_reconciliation(
                 "header_row": sap_parsed["header_row"],
                 "footer_notes": sap_parsed["footer_notes"],
                 "warnings": sap_parsed.get("warnings", []),
-            },
+            }
+            if sap_parsed
+            else None,
             "dynamic_info": {
                 "filename": dyn_parsed["filename"],
                 "sheets": dyn_parsed["sheets"],
@@ -616,21 +626,24 @@ _TEMPLATES: dict[str, tuple[str, str]] = {
                 "Amount in Local Currency,Withholding Tax Amt,Clearing Document,"
                 "Clearing Date,For IT,Assignment,Text,Business Place"
             ),
-            # Row 3–9: realistic sample data rows
-            "RE,1900001,01-Oct-25,INV/2025/001,-118000.00,-2000.00,,,not consider,,Supplier Invoice Oct,MUM",
+            # Sample data rows covering RE, KZ, KG (Credit Memo), KR-TDS, AB, UK
+            "RE,1900001,01-Oct-25,INV/2025/001,-118000.00,-2000.00,,,,,Supplier Invoice Oct,MUM",
             "KZ,1500001,10-Oct-25,1900001,118000.00,0.00,1500001,10-Oct-25,,,Payment against INV/2025/001,MUM",
-            "RE,1900002,05-Oct-25,INV/2025/002,-59000.00,-1000.00,,,,, Supplier Invoice Oct 2,MUM",
+            "RE,1900002,05-Oct-25,INV/2025/002,-59000.00,-1000.00,,,,,Supplier Invoice Oct 2,MUM",
             "KZ,1500002,15-Oct-25,1900002,59000.00,0.00,1500002,15-Oct-25,,,Payment against INV/2025/002,MUM",
-            "RE,1900003,12-Oct-25,INV/2025/003,-23600.00,-400.00,,,,, Supplier Invoice Oct 3,DEL",
-            "AB,9900001,31-Oct-25,,0.00,0.00,9900001,31-Oct-25,,,Clearing rounding,MUM",
-            "UK,9800001,31-Oct-25,,5000.00,0.00,,,not consider,,Unknown clearing,MUM",
-            # Row 10: explanation comment rows (parser skips rows without valid doc numbers)
-            "# --- COLUMN GUIDE ---,,,,,,,,,,,,",
-            "# Document Type: RE=Invoice  KZ=Payment  AB=Clearing(excluded)  UK=Unknown(excluded),,,,,,,,,,,,",
-            "# Amount in Local Currency: negative = payable (invoice)  positive = received (payment),,,,,,,,,,,,",
-            "# Withholding Tax Amt: TDS amount (negative on invoices),,,,,,,,,,,,",
-            "# Clearing Document: filled when payment is matched to invoice,,,,,,,,,,,,",
-            "# For IT: rows marked 'not consider' or 'not-consider' are excluded from reco,,,,,,,,,,,,",
+            "RE,1900003,12-Oct-25,INV/2025/003,-23600.00,-400.00,,,,,Supplier Invoice Oct 3,DEL",
+            "KG,1600001,20-Oct-25,INV/2025/003,5000.00,0.00,,,,,Vendor Credit Memo against INV/2025/003,DEL",
+            "KR,2900001,25-Oct-25,INV/2025/002-TDS,-140.00,0.00,,,,,TDS Payable 194C Adjustment,MUM",
+            "AB,9900001,31-Oct-25,,0.00,0.00,9900001,31-Oct-25,,,Clearing rounding (auto-excluded),MUM",
+            "UK,9800001,31-Oct-25,,5000.00,0.00,,,not consider,,Upload Vendor item (auto-excluded),MUM",
+            # Guide rows (skipped cleanly by parser because Document Number is blank)
+            "# --- SAP UPLOAD & COLUMN GUIDE ---,,,,,,,,,,,,",
+            "# REQUIRED COLUMNS: Document Type | Document Number | Posting Date | Reference | Amount in Local Currency,,,,,,,,,,,,",
+            "# OPTIONAL COLUMNS: Withholding Tax Amt | Clearing Document | Clearing Date | For IT | Text | Business Place,,,,,,,,,,,,",
+            "# MULTI-FILE UPLOAD: Upload 1 or multiple SAP files (e.g. Goa + UP) together; duplicate rows are auto-deduped.,,,,,,,,,,,,",
+            "# MASTER DOC TYPES: RE/RN/KR/DR=Invoice | KZ/DZ/ZR/BT=Payment | KG/DG/DS/RG/RA/RF/DN/TD=Credit or TDS Note,,,,,,,,,,,,",
+            "# EXCLUSIONS: AB=Clearing(auto-excluded) | UK=Upload Vendor(auto-excluded) | For IT='not consider'(excluded),,,,,,,,,,,,",
+            "# SIGN RULE: Negative = Payable (Invoice) | Positive = Payment / Credit Memo; WHT negative on Invoices,,,,,,,,,,,,",
         ]),
     ),
     "dynamic": (
@@ -647,44 +660,43 @@ _TEMPLATES: dict[str, tuple[str, str]] = {
             "10/05/2025,Invoice,PPI-2025-002,INV/2025/002,-59000.00,-59000.00,Supplier Invoice Oct 2,Yes,194C,1000.00",
             "10/15/2025,Payment,BPP-2025-002,,59000.00,0.00,Payment INV/2025/002,No,,0.00",
             "10/20/2025, ,AI-JV-TDS-001,,-2000.00,-2000.00,TDS Payable - Contractor 194C,Yes,,0.00",
-            "10/20/2025,Credit Memo,CM-2025-001,INV/2025/003,-5000.00,-5000.00,Credit Note against Oct Invoice,Yes,,0.00",
+            "10/20/2025,Credit Memo,CM-2025-001,INV/2025/003,5000.00,5000.00,Credit Note against Oct Invoice,Yes,,0.00",
             # Guide rows
-            "# --- COLUMN GUIDE ---,,,,,,,,,",
-            "# Document Type: Invoice / Payment / Credit Memo / blank(JV) — blank rows auto-classified,,",
-            "# External Document No.: vendor's invoice number — used to match with SAP Reference,,",
-            "# Amount: negative=payable(invoice/CN)  positive=received(payment),,",
-            "# TDS Amount (or unnamed Column1): TDS withheld on each invoice row,,",
-            "# Note: 'TDS Section Code' is a text code column — not used as the TDS amount,,",
+            "# --- DYNAMIC / NAV UPLOAD & COLUMN GUIDE ---,,,,,,,,,",
+            "# OPTIONAL SLOT: Upload only if you also have legacy Microsoft Dynamics / NAV entries alongside SAP.,,,,,,,,,",
+            "# REQUIRED COLUMNS: Posting Date (or Document Date) | Document Type | Document No. | External Document No. | Amount,,,,,,,,,",
+            "# TDS DETECTION: Uses 'TDS Amount' or auto-detects unnamed numeric TDS columns (like 'Column1'); ignores text 'TDS Section Code'.,,,,,,,,,",
+            "# BLANK / JV ROWS: Blank Document Type or 'JV' rows are auto-classified (TDS if description has TDS; 0-sum JV pairs split).,,,,,,,,,",
+            "# CROSS-FILE DEDUPE: Entries already present in SAP (same Reference & Amount) are automatically skipped.,,,,,,,,,",
         ]),
     ),
     "vendor": (
         "Vendor_Statement_Template.csv",
         "\r\n".join([
             # Optional metadata header rows (parsed automatically for date range, entity name)
-            "Statement of Account,,,,,,,",
-            "From Date 01-OCT-2025,,,,,,,",
-            "To Date 31-OCT-2025,,,,,,,",
-            "Vendor / Entity Name,Supplier Corp Ltd,,,,,,,",
-            ",,,,,,,,",
-            # Actual column headers
-            "Vch Type,Date,Vch No.,Reference / Invoice No.,Debit,Credit,TDS,Net / Balance",
+            "Statement of Account,,,,,,,,,",
+            "From Date 01-OCT-2025,,,,,,,,,",
+            "To Date 31-OCT-2025,,,,,,,,,",
+            "Vendor / Entity Name,Supplier Corp Ltd,,,,,,,,",
+            ",,,,,,,,,",
+            # Actual column headers (includes optional Credit Note Amt & Credit Note ID columns)
+            "Vch Type,Date,Vch No.,Reference / Invoice No.,Debit,Credit,TDS,Credit Note Amt,Credit Note ID,Net / Balance",
             # Sample data rows
-            "Invoice,01-Oct-25,INV/2025/001,INV/2025/001,118000.00,0.00,2000.00,116000.00",
-            "Receipt,10-Oct-25,REC-001,PMT/OCT/01,0.00,118000.00,0.00,0.00",
-            "Invoice,05-Oct-25,INV/2025/002,INV/2025/002,59000.00,0.00,1000.00,58000.00",
-            "Receipt,15-Oct-25,REC-002,PMT/OCT/02,0.00,59000.00,0.00,0.00",
-            "TDS Journal,20-Oct-25,TDS-JNL-01,INV/2025/001,0.00,2000.00,2000.00,0.00",
-            "Credit Note,22-Oct-25,CN-2025-001,INV/2025/003,0.00,5000.00,0.00,5000.00",
-            "Invoice,25-Oct-25,INV/2025/004,INV/2025/004,23600.00,0.00,400.00,23200.00",
-            ",,,Closing Balance,0.00,0.00,,",
+            "Invoice,01-Oct-25,INV/2025/001,INV/2025/001,118000.00,0.00,2000.00,0.00,,116000.00",
+            "Receipt,10-Oct-25,REC-001,PMT/OCT/01,0.00,118000.00,0.00,0.00,,0.00",
+            "Invoice,05-Oct-25,INV/2025/002,INV/2025/002,59000.00,0.00,1000.00,0.00,,58000.00",
+            "Receipt,15-Oct-25,REC-002,PMT/OCT/02,0.00,59000.00,0.00,0.00,,0.00",
+            "TDS Journal,20-Oct-25,TDS-JNL-01,INV/2025/001,0.00,2000.00,2000.00,0.00,,0.00",
+            "Credit,22-Oct-25,CN-2025-001,INV/2025/003,0.00,5000.00,0.00,0.00,CN-2025-001,5000.00",
+            "Invoice,25-Oct-25,INV/2025/004,INV/2025/004,23600.00,0.00,400.00,0.00,,23200.00",
+            ",,,,Closing Balance,0.00,0.00,,,,",
             # Guide rows
-            "# --- COLUMN GUIDE ---,,,,,,,",
-            "# Vch Type: Invoice / Receipt / Payment / TDS Journal / Credit Note / Debit Note,,",
-            "# Vch No.: vendor's own voucher / document number,,",
-            "# Reference / Invoice No.: the invoice number this entry relates to,,",
-            "# Debit / Credit: amounts in separate Dr and Cr columns (or use a single signed Amount column),,",
-            "# TDS: TDS deducted by buyer — shown on Invoice rows or as separate TDS Journal rows,,",
-            "# Supported formats: Tally ledger  Oracle Debtor SOA  Excel  CSV  HTML-XLS,,",
+            "# --- VENDOR STATEMENT UPLOAD & COLUMN GUIDE ---,,,,,,,,,",
+            "# SUPPORTED FORMATS: .csv  .xlsx  .xlsm  .xls (incl. HTML-XLS)  .pdf (Tally / Oracle Debtor SOA / Custom Excel),,,,,,,,,",
+            "# REQUIRED COLUMNS: Date | Debit & Credit (or single signed Amount) | Vch No. / Reference / Particulars,,,,,,,,,",
+            "# DOC TYPES (FUZZY-MATCHED): Invoice | Receipt/Payment | Credit / Credit Note / Reversal | TDS Journal,,,,,,,,,",
+            "# CREDIT NOTE FLEXIBILITY: Put CN in Credit column OR map 'Credit Note Amt' / 'Credit Note ID' / CN Keywords in Inspect & Map.,,,,,,,,,",
+            "# INTERACTIVE TOOLS: Use 'Inspect / Map' to override Header Row/Columns/Doc Types & save Profiles; use 'Link CN' in Reco Sheet to offset unlinked CNs.,,,,,,,,,",
         ]),
     ),
 }

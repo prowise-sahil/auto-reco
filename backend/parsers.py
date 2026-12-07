@@ -902,14 +902,122 @@ def parse_dynamic_file(
 # 3. COMBINE + SECONDARY DEDUPE
 # ==============================================================================
 
+def parse_our_tally_file(
+    file_bytes: bytes,
+    filename: str,
+    sheet_name: str | None = None,
+) -> dict[str, Any]:
+    """Parse an internal Tally ledger (Our Books perspective) into canonical Our Books entries."""
+    parsed = parse_vendor_file(
+        file_bytes,
+        filename,
+        sheet_name=sheet_name,
+        sign_mode="our_ap",
+        strict=True,
+    )
+    entries: list[dict[str, Any]] = []
+    for idx, e in enumerate(parsed["entries"], 1):
+        cat = e["category"]
+        if cat == "TDS Journal":
+            cat = "Credit/TDS Note"
+        net_amt = round(e["net_amount"], 2)
+        tds_amt = round(e.get("inline_tds", 0.0), 2)
+        if e["category"] == "TDS Journal" and tds_amt == 0:
+            tds_amt = round(abs(net_amt), 2)
+        ext_ref = e.get("ref") or e.get("vch_no") or ""
+        entries.append(
+            {
+                "id": f"TALLY-{e.get('row_number', idx)}",
+                "source": "Tally",
+                "row_number": e.get("row_number", idx),
+                "doc_type": e.get("vch_type") or cat,
+                "category": cat,
+                "doc_no": e.get("vch_no") or f"TALLY-{idx}",
+                "invoice_ref": e.get("vch_no") or "",
+                "ext_ref": ext_ref,
+                "ext_ref_key": normalize_ref_key(ext_ref),
+                "posting_date": e.get("date") or "",
+                "doc_date": e.get("date") or "",
+                "net_amount": net_amt,
+                "wht_raw": round(-tds_amt if net_amt < 0 else tds_amt, 2),
+                "tds_amount": tds_amt,
+                "gross_amount": round(net_amt - tds_amt, 2) if net_amt < 0 else net_amt,
+                "clearing_doc": "",
+                "clearing_date": "",
+                "payment_ref": e.get("alt_ref") or "",
+                "text": e.get("particulars") or "",
+                "for_it": e.get("vch_type") or "",
+                "vendor_name": parsed["metadata"].get("vendor_name") or "",
+                "supplier_code": "",
+                "open_flag": "",
+                "remaining_amount": 0.0,
+                "tokens": e.get("tokens", []),
+                "filter_reason": "",
+            }
+        )
+    return {
+        "filename": filename,
+        "format": parsed["format"],
+        "source_type": "Tally",
+        "sheets": parsed["sheets"],
+        "selected_sheet": parsed["selected_sheet"],
+        "header_row": parsed["header_row"],
+        "entries": entries,
+        "count": len(entries),
+        "total": round(sum(x["net_amount"] for x in entries), 2),
+        "footer_notes": parsed.get("skipped_footer_rows", []),
+        "tds_column": "TDS" if any(x["tds_amount"] != 0 for x in entries) else None,
+        "tds_total": round(sum(x["tds_amount"] for x in entries), 2),
+        "blank_jv_count": 0,
+        "warnings": parsed.get("warnings", []),
+    }
+
+
+def parse_dynamic_or_tally_file(
+    file_bytes: bytes,
+    filename: str,
+    sheet_name: str | None = None,
+    dynamic_tds_col: str | int | None = None,
+) -> dict[str, Any]:
+    """Parse either a Microsoft Dynamics export or an internal Tally ledger (Our Books)."""
+    grid, _, _, _ = load_raw_grid(file_bytes, filename, sheet_name)
+    grid = pad_grid(grid)
+    if grid:
+        hdr_idx = _detect_header_row(
+            grid,
+            [
+                ["document no", "doc no", "vch no", "voucher no"],
+                ["external document no", "particulars", "narration"],
+                ["document type", "vch type", "voucher type"],
+                ["posting date", "date"],
+                ["amount", "debit", "credit"],
+            ],
+        )
+        hdr_norm = {_norm_header(h) for h in grid[hdr_idx] if h.strip()}
+        looks_like_tally = (
+            ("vch type" in hdr_norm or "particulars" in hdr_norm or "voucher type" in hdr_norm)
+            and ("debit" in hdr_norm or "credit" in hdr_norm or "vch no" in hdr_norm)
+            and "external document no" not in hdr_norm
+            and "document no" not in hdr_norm
+        )
+        if looks_like_tally:
+            return parse_our_tally_file(file_bytes, filename, sheet_name=sheet_name)
+
+    res = parse_dynamic_file(file_bytes, filename, sheet_name=sheet_name, dynamic_tds_col=dynamic_tds_col)
+    res.setdefault("source_type", "Dynamics")
+    return res
+
+
 def combine_our_books(
-    sap_parsed: dict[str, Any],
+    sap_parsed: dict[str, Any] | None = None,
     dyn_parsed: dict[str, Any] | None = None,
     dedupe_cross_file_exact: bool = True,
 ) -> dict[str, Any]:
-    """Combine Dynamic + Filtered SAP into a single clean ledger."""
+    """Combine Dynamic/Tally + Filtered SAP (either or both) into a single clean ledger."""
     dyn_entries = list(dyn_parsed["entries"]) if dyn_parsed else []
-    sap_kept = list(sap_parsed["kept"])
+    sap_kept = list(sap_parsed["kept"]) if sap_parsed else []
+    sap_excl = list(sap_parsed["excluded"]) if sap_parsed else []
+    sap_fb = sap_parsed["filter_breakdown"] if sap_parsed else {}
 
     cross_dupes: list[dict[str, Any]] = []
     final_sap: list[dict[str, Any]] = []
@@ -935,7 +1043,7 @@ def combine_our_books(
     combined = dyn_entries + final_sap
     combined.sort(key=lambda x: (x["doc_date"] or x["posting_date"] or "9999-99-99", x["source"], x["doc_no"]))
 
-    all_excluded = list(sap_parsed["excluded"]) + cross_dupes
+    all_excluded = sap_excl + cross_dupes
     vendor_names = list(
         dict.fromkeys(
             x["vendor_name"]
@@ -949,19 +1057,19 @@ def combine_our_books(
         "excluded_duplicates": all_excluded,
         "summary": {
             "vendor_names": vendor_names,
-            "sap_file_count": sap_parsed.get("file_count", 1),
+            "sap_file_count": sap_parsed.get("file_count", 1) if sap_parsed else 0,
             "dynamic_count": len(dyn_entries),
             "dynamic_total": round(sum(x["net_amount"] for x in dyn_entries), 2),
-            "sap_raw_count": sap_parsed["raw_valid_count"],
+            "sap_raw_count": sap_parsed["raw_valid_count"] if sap_parsed else 0,
             "sap_excluded_count": len(all_excluded),
             "sap_kept_count": len(final_sap),
             "sap_kept_total": round(sum(x["net_amount"] for x in final_sap), 2),
             "combined_count": len(combined),
             "combined_total": round(sum(x["net_amount"] for x in combined), 2),
-            "uk_count": sap_parsed["filter_breakdown"]["uk_count"],
-            "ab_count": sap_parsed["filter_breakdown"].get("ab_count", 0),
-            "not_consider_count": sap_parsed["filter_breakdown"]["not_consider_count"],
-            "cross_sap_dupe_count": sap_parsed["filter_breakdown"].get("cross_sap_dupe_count", 0),
+            "uk_count": sap_fb.get("uk_count", 0),
+            "ab_count": sap_fb.get("ab_count", 0),
+            "not_consider_count": sap_fb.get("not_consider_count", 0),
+            "cross_sap_dupe_count": sap_fb.get("cross_sap_dupe_count", 0),
             "cross_file_dupe_count": len(cross_dupes),
         },
     }

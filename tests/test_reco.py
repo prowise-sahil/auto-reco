@@ -795,6 +795,63 @@ class TestVendorRecoFormats(unittest.TestCase):
         self.assertEqual(cats["Credt Note"], "Credit/TDS Note")
         self.assertEqual(cats["Receipt"], "Payment")
 
+    def test_tally_vs_vendor_without_sap_and_missing_our_books_error(self) -> None:
+        import json
+
+        # Our Tally ledger (AP perspective: Credit=Purchase/Invoice, Debit=Payment)
+        our_tally = "\n".join(
+            [
+                "Date,Vch Type,Vch No.,Reference,Particulars,Debit,Credit",
+                "01-Oct-25,Purchase,PUR-1,INV-501,Vendor A,0.00,1000.00",
+                "05-Oct-25,Payment,PAY-1,INV-501,Bank HDFC,1000.00,0.00",
+            ]
+        ).encode("utf-8")
+
+        # Vendor Statement (AR perspective: Debit=Sales/Invoice, Credit=Receipt)
+        ven_stmt = "\n".join(
+            [
+                "Date,Vch Type,Vch No.,Reference,Particulars,Debit,Credit",
+                "01-Oct-25,Sales,INV-501,INV-501,Buyer Co,1000.00,0.00",
+                "05-Oct-25,Receipt,REC-1,REC-1,Bank,0.00,1000.00",
+            ]
+        ).encode("utf-8")
+
+        client = TestClient(app)
+
+        # 1) Missing both SAP and Dynamic/Tally -> clear 400 error
+        bad = client.post(
+            "/api/reconcile",
+            files=[("vendor_file", ("ven.csv", ven_stmt, "text/csv"))],
+            data={"config_json": "{}"},
+        )
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("Our Books", bad.json()["detail"])
+
+        # 2) Validate Our Tally in dynamic slot
+        val = client.post(
+            "/api/validate-file",
+            files=[("file", ("our_tally.csv", our_tally, "text/csv"))],
+            data={"role": "dynamic", "config_json": "{}"},
+        )
+        self.assertEqual(val.status_code, 200, val.text)
+        self.assertEqual(val.json()["details"]["source_type"], "Tally")
+
+        # 3) Reconcile Our Tally vs Vendor with NO SAP file
+        resp = client.post(
+            "/api/reconcile",
+            files=[
+                ("dynamic_file", ("our_tally.csv", our_tally, "text/csv")),
+                ("vendor_file", ("ven.csv", ven_stmt, "text/csv")),
+            ],
+            data={"config_json": json.dumps({"vendor_sign_mode": "vendor_ar"})},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertFalse(body["preflight"]["sap_check"]["present"])
+        self.assertEqual(body["preflight"]["dynamic_check"]["source_type"], "Tally")
+        self.assertEqual(body["reco_sheet"]["variance_check"], 0.0)
+        self.assertEqual(body["reco_summary"]["unexplained_variance"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

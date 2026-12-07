@@ -3,32 +3,32 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Vendor Reconciliation Studio — SAP + Dynamic + Vendor</title>
+  <title>Vendor Reconciliation Portal — Accounts Payable &amp; Party Reco</title>
   <style>
     :root {
-      --bg: #f8fafc;
+      --bg: #f3f5f8;
       --surface: #ffffff;
-      --surface-2: #f1f5f9;
-      --border: #e2e8f0;
-      --border-strong: #cbd5e1;
-      --text: #0f172a;
-      --muted: #475569;
-      --subtle: #64748b;
-      --primary: #2563eb;
-      --primary-hover: #1d4ed8;
-      --primary-soft: #eff6ff;
-      --green: #15803d;
-      --green-bg: #dcfce7;
-      --amber: #b45309;
-      --amber-bg: #fef3c7;
-      --orange: #c2410c;
-      --orange-bg: #ffedd5;
-      --red: #b91c1c;
-      --red-bg: #fee2e2;
-      --indigo: #4338ca;
-      --indigo-bg: #e0e7ff;
-      --radius: 12px;
-      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+      --surface-2: #f7f9fc;
+      --border: #dce3ec;
+      --border-strong: #c2ccd9;
+      --text: #132238;
+      --muted: #4b5c74;
+      --subtle: #6b7c93;
+      --primary: #1b4988;
+      --primary-hover: #143768;
+      --primary-soft: #eef4fc;
+      --green: #166534;
+      --green-bg: #e7f6ec;
+      --amber: #92400e;
+      --amber-bg: #fef5e0;
+      --orange: #9a3412;
+      --orange-bg: #ffefe5;
+      --red: #991b1b;
+      --red-bg: #fdeaea;
+      --indigo: #3730a3;
+      --indigo-bg: #eaedfc;
+      --radius: 8px;
+      --shadow: 0 1px 2px rgba(19, 34, 56, 0.05);
     }
 
     * { box-sizing: border-box; }
@@ -63,17 +63,17 @@
       gap: 12px;
     }
     .brand-icon {
-      width: 42px;
-      height: 42px;
-      border-radius: 10px;
-      background: linear-gradient(135deg, #1e40af, #2563eb);
+      width: 40px;
+      height: 40px;
+      border-radius: 8px;
+      background: #132c4e;
       color: #fff;
       display: grid;
       place-items: center;
       font-weight: 700;
-      font-size: 16px;
-      letter-spacing: -0.5px;
-      box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
+      font-size: 15px;
+      letter-spacing: 0.5px;
+      border: 1px solid #0f233f;
     }
     .brand h1 {
       margin: 0;
@@ -251,6 +251,90 @@
       line-height: 1;
     }
     .sap-chip button:hover { color: var(--red); }
+
+    /* Info ("i") Hover Tooltip */
+    .info-tip {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 15px;
+      height: 15px;
+      margin-left: 5px;
+      border-radius: 50%;
+      background: #e2e8f0;
+      color: #334155;
+      font-size: 10px;
+      font-weight: 700;
+      font-style: normal;
+      line-height: 1;
+      cursor: help;
+      vertical-align: middle;
+      flex-shrink: 0;
+    }
+    .info-tip:hover, .info-tip:focus {
+      background: var(--primary);
+      color: #fff;
+      outline: none;
+    }
+    .info-tip::after {
+      content: attr(data-tip);
+      position: absolute;
+      bottom: calc(100% + 7px);
+      left: 50%;
+      transform: translateX(-50%);
+      width: max-content;
+      max-width: 260px;
+      padding: 7px 10px;
+      border-radius: 6px;
+      background: #132238;
+      color: #f8fafc;
+      font-size: 11.5px;
+      font-weight: 400;
+      line-height: 1.4;
+      white-space: normal;
+      text-align: left;
+      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.22);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.12s ease;
+      z-index: 60;
+    }
+    .info-tip:hover::after, .info-tip:focus::after {
+      opacity: 1;
+    }
+
+    /* Collapsible Rules Accordion */
+    .rules-accordion {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface-2);
+      margin-bottom: 14px;
+    }
+    .rules-accordion summary {
+      padding: 10px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      user-select: none;
+    }
+    .rules-accordion summary::-webkit-details-marker { display: none; }
+    .rules-accordion[open] summary {
+      border-bottom: 1px solid var(--border);
+    }
+    .rules-accordion .rules-body {
+      padding: 12px 14px;
+    }
+    .rules-accordion .config-grid {
+      padding: 0;
+      background: transparent;
+      margin-bottom: 10px;
+    }
 
     /* Format Download Strip */
     .fmt-strip {
@@ -835,8 +919,8 @@
       <div class="brand">
         <div class="brand-icon">VR</div>
         <div>
-          <h1>Vendor Reconciliation Studio</h1>
-          <p>Combine SAP + Dynamic ERP, eliminate <code>UK</code> &amp; <code>Not-consider</code> duplicates, adaptively parse any Vendor ledger &amp; reconcile accurately.</p>
+          <h1>Vendor Reconciliation Portal</h1>
+          <p>Compare Your Books (SAP, Tally, or Dynamics) against Party / Vendor Statements with audit-ready Excel &amp; CSV output.</p>
         </div>
       </div>
       <div class="topbar-actions">
@@ -853,7 +937,7 @@
     <!-- Step 1: Upload & Configuration -->
     <div class="card">
       <div class="section-title">
-        <span>1. Upload Ledgers &amp; Configure Rules</span>
+        <span>1. Upload Statements</span>
         <span id="runTiming" style="font-size: 12px; font-weight: 500; color: var(--subtle);"></span>
       </div>
 
@@ -863,43 +947,45 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
           </svg>
-          Download Format
+          Sample Formats
+          <span class="info-tip" tabindex="0" data-tip="Download ready-to-use CSV templates showing the exact columns and upload rules for each file.">i</span>
         </div>
         <div class="fmt-btn-group">
           <a class="fmt-btn" href="/api/download-template/sap" download>
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
             </svg>
-            SAP Template
-            <span class="fmt-btn-desc">· RE / KZ / AB / UK rows</span>
+            SAP Format
+            <span class="fmt-btn-desc">· Invoices, Payments &amp; Credit Memos</span>
           </a>
           <a class="fmt-btn" href="/api/download-template/dynamic" download>
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
             </svg>
-            Dynamic / NAV Template
-            <span class="fmt-btn-desc">· Invoice / Payment / JV rows</span>
+            Dynamics / NAV Format
+            <span class="fmt-btn-desc">· Invoices, Payments &amp; JVs</span>
           </a>
           <a class="fmt-btn" href="/api/download-template/vendor" download>
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
             </svg>
-            Vendor Statement Template
-            <span class="fmt-btn-desc">· Tally / Oracle SOA style</span>
+            Vendor Statement Format
+            <span class="fmt-btn-desc">· Tally, Oracle SOA &amp; Excel</span>
           </a>
         </div>
-        <div class="fmt-strip-hint">📄 CSV · opens in Excel</div>
+        <div class="fmt-strip-hint">CSV &bull; Opens in Excel</div>
       </div>
 
       <div class="upload-grid">
-        <!-- SAP File(s) -->        <div class="dropzone" id="dzSap">
+        <!-- SAP File(s) -->
+        <div class="dropzone" id="dzSap">
           <input type="file" id="fileSap" accept=".csv,.xlsx,.xlsm,.xls,.tsv" multiple />
           <div class="dz-head">
-            <span class="dz-step">File 1 &bull; SAP (1 or More)</span>
-            <span class="dz-badge" id="badgeSap">Required</span>
+            <span class="dz-step">Your Books &bull; SAP <span class="info-tip" tabindex="0" data-tip="Upload 1 or more SAP Vendor Line Item exports (e.g. Goa + UP). Duplicate rows, AB clearing, and UK items are cleaned automatically. Skip if using Tally or Dynamics only.">i</span></span>
+            <span class="dz-badge" id="badgeSap">Optional / SAP</span>
           </div>
-          <div class="dz-title">SAP Vendor Line Items</div>
-          <div class="dz-sub">Supports multi-file upload (e.g. Goa + UP). Auto-dedupes overlaps and filters <code>UK</code>, <code>AB</code> &amp; <code>Not consider</code>.</div>
+          <div class="dz-title">SAP Ledger Export</div>
+          <div class="dz-sub">Select 1 or multiple SAP files. Leave empty if comparing Tally or Dynamics directly with Vendor.</div>
           <div class="dz-file-row hidden" id="rowSap">
             <span class="dz-filename" id="nameSap"></span>
             <button type="button" class="btn btn-outline btn-sm" onclick="clearFile(event, 'sap')">Clear All</button>
@@ -908,15 +994,15 @@
           <div class="dz-status-msg hidden" id="statusSap"></div>
         </div>
 
-        <!-- Dynamic File -->
+        <!-- Dynamic / Our Tally File -->
         <div class="dropzone" id="dzDyn">
           <input type="file" id="fileDyn" accept=".csv,.xlsx,.xlsm,.xls,.tsv" />
           <div class="dz-head">
-            <span class="dz-step">File 2 &bull; Dynamic</span>
-            <span class="dz-badge" id="badgeDyn">Optional / Legacy ERP</span>
+            <span class="dz-step">Your Books &bull; Tally / Dynamics <span class="info-tip" tabindex="0" data-tip="Upload your internal Tally ledger OR Microsoft Dynamics export. Leave empty if you only have SAP.">i</span></span>
+            <span class="dz-badge" id="badgeDyn">Optional</span>
           </div>
-          <div class="dz-title">Microsoft Dynamics Export</div>
-          <div class="dz-sub">Supports <code>.xlsx</code>, <code>.csv</code>, <code>.xls</code>. Auto-detects named or unnamed (e.g. <code>Column1</code>) TDS columns &amp; JVs.</div>
+          <div class="dz-title">Tally or Dynamics Ledger</div>
+          <div class="dz-sub">Upload your own Tally ledger (when no SAP) or legacy Dynamics export alongside SAP.</div>
           <div class="dz-file-row hidden" id="rowDyn">
             <span class="dz-filename" id="nameDyn"></span>
             <button type="button" class="btn btn-outline btn-sm" onclick="clearFile(event, 'dyn')">Clear</button>
@@ -928,15 +1014,15 @@
         <div class="dropzone" id="dzVen">
           <input type="file" id="fileVen" accept=".csv,.xlsx,.xlsm,.xls,.tsv,.pdf,.txt" />
           <div class="dz-head">
-            <span class="dz-step">File 3 &bull; Vendor</span>
+            <span class="dz-step">Party Books &bull; Vendor <span class="info-tip" tabindex="0" data-tip="Upload the supplier's Statement of Account (Tally, Oracle SOA, Excel, CSV, or PDF). Click 'Map Columns' after upload if you need to set a Credit Note column or Doc Type.">i</span></span>
             <span class="dz-badge" id="badgeVen">Required</span>
           </div>
-          <div class="dz-title">Vendor Statement / Tally Ledger</div>
-          <div class="dz-sub">Any format: Tally, Oracle Debtor SOA, Excel, CSV, HTML-XLS, or PDF. Verified before Reco.</div>
+          <div class="dz-title">Vendor / Party Statement</div>
+          <div class="dz-sub">Supports Tally, Oracle SOA, Excel, CSV, HTML-XLS, or PDF. Checked before reconciliation.</div>
           <div class="dz-file-row hidden" id="rowVen">
             <span class="dz-filename" id="nameVen"></span>
             <div style="display:flex;gap:6px;">
-              <button type="button" class="btn btn-outline btn-sm" onclick="openMapper(event)">Inspect / Map</button>
+              <button type="button" class="btn btn-outline btn-sm" onclick="openMapper(event)">Map Columns</button>
               <button type="button" class="btn btn-outline btn-sm" onclick="clearFile(event, 'ven')">Clear</button>
             </div>
           </div>
@@ -944,52 +1030,62 @@
         </div>
       </div>
 
-      <div class="config-grid">
-        <div class="field">
-          <label for="cfgExclDocTypes">SAP Duplicate Doc Type Filter</label>
-          <input type="text" id="cfgExclDocTypes" value="UK" placeholder="e.g. UK" />
+      <details class="rules-accordion">
+        <summary>
+          <span>Matching Rules &amp; Filters (Optional — Pre-configured for standard accounting)</span>
+          <span style="font-size:12px;color:var(--subtle);font-weight:500;">Click to expand / customize</span>
+        </summary>
+        <div class="rules-body">
+          <div class="config-grid">
+            <div class="field">
+              <label for="cfgExclDocTypes">Ignore SAP Doc Types <span class="info-tip" tabindex="0" data-tip="SAP Document Types to exclude from reconciliation (e.g. UK = Upload Vendor items). Separate multiple codes with commas.">i</span></label>
+              <input type="text" id="cfgExclDocTypes" value="UK" placeholder="e.g. UK" />
+            </div>
+            <div class="field">
+              <label for="cfgExclCol">SAP Remark Column <span class="info-tip" tabindex="0" data-tip="Column name in SAP used to flag rows that should be excluded (default: 'For IT'). Leave blank to auto-detect.">i</span></label>
+              <input type="text" id="cfgExclCol" value="For IT" placeholder="Auto-detect For IT" />
+            </div>
+            <div class="field">
+              <label for="cfgExclVals">Ignore Rows Marked As <span class="info-tip" tabindex="0" data-tip="Any SAP row whose remark column contains these words will be excluded (e.g. not consider).">i</span></label>
+              <input type="text" id="cfgExclVals" value="not consider, not-consider" />
+            </div>
+            <div class="field">
+              <label for="cfgCutoff">Statement Cutoff Date <span class="info-tip" tabindex="0" data-tip="Entries after this date are separated as Post-Period items. Leave blank to auto-use the Vendor Statement's end date.">i</span></label>
+              <input type="date" id="cfgCutoff" />
+            </div>
+            <div class="field">
+              <label for="cfgPayTol">Payment Date Gap (Days) <span class="info-tip" tabindex="0" data-tip="Maximum allowed days between your payment date and the vendor's receipt date when matching payments (default: 15 days).">i</span></label>
+              <input type="number" id="cfgPayTol" value="15" min="0" max="90" />
+            </div>
+            <div class="field">
+              <label for="cfgRoundTol">Round-Off Limit (₹) <span class="info-tip" tabindex="0" data-tip="Small paisa/rupee differences up to this limit are marked 'Matched (Round-Off)' instead of a mismatch (default: ₹5.00).">i</span></label>
+              <input type="number" id="cfgRoundTol" value="5.00" min="0" step="0.5" />
+            </div>
+          </div>
+
+          <div class="check-group">
+            <label class="check-item"><input type="checkbox" id="cfgExcludeAb" checked /> Exclude SAP Clearing Entries (AB) <span class="info-tip" tabindex="0" data-tip="Automatically excludes internal SAP AB clearing/rounding documents so they don't create false differences.">i</span></label>
+            <label class="check-item"><input type="checkbox" id="cfgUseCutoff" checked /> Separate Post-Period Entries <span class="info-tip" tabindex="0" data-tip="Moves transactions dated after the vendor's statement period into a separate Post-Period section.">i</span></label>
+            <label class="check-item"><input type="checkbox" id="cfgFuzzy" checked /> Smart Invoice Ref Matching &amp; Dedupe <span class="info-tip" tabindex="0" data-tip="Matches slightly different invoice formats (e.g. extra slashes or spaces) and removes duplicate entries between SAP &amp; Dynamics.">i</span></label>
+            <label class="check-item"><input type="checkbox" id="cfgContra" checked /> Auto-Group Self-Cancelling Entries (Net ₹0) <span class="info-tip" tabindex="0" data-tip="Automatically pairs invoice + reversal entries on the same side that net to ₹0.00.">i</span></label>
+          </div>
         </div>
-        <div class="field">
-          <label for="cfgExclCol">SAP Filter Column (blank = auto)</label>
-          <input type="text" id="cfgExclCol" value="For IT" placeholder="Auto-detect For IT" />
-        </div>
-        <div class="field">
-          <label for="cfgExclVals">SAP Exclude Values (comma-sep)</label>
-          <input type="text" id="cfgExclVals" value="not consider, not-consider" />
-        </div>
-        <div class="field">
-          <label for="cfgCutoff">Vendor Cutoff Date (blank = auto)</label>
-          <input type="date" id="cfgCutoff" />
-        </div>
-        <div class="field">
-          <label for="cfgPayTol">Payment Date Tolerance (Days)</label>
-          <input type="number" id="cfgPayTol" value="15" min="0" max="90" />
-        </div>
-        <div class="field">
-          <label for="cfgRoundTol">Round-Off Tolerance (INR)</label>
-          <input type="number" id="cfgRoundTol" value="5.00" min="0" step="0.5" />
+      </details>
+
+      <div class="checks-row" style="justify-content:flex-end;">
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <button class="btn btn-outline" id="btnInspectVendor" type="button" disabled>Map Vendor Columns</button>
+          <button class="btn btn-outline" id="btnPreflight" type="button" disabled>1. Pre-Check Files</button>
+          <button class="btn btn-primary" id="btnReconcile" type="button" disabled>2. Run Reconciliation</button>
         </div>
       </div>
 
-      <div class="checks-row">
-        <div class="check-group">
-          <label class="check-item"><input type="checkbox" id="cfgExcludeAb" checked /> Exclude SAP Clearing / Rounding Docs (AB)</label>
-          <label class="check-item"><input type="checkbox" id="cfgUseCutoff" checked /> Isolate Post-Period Entries (after vendor period end)</label>
-          <label class="check-item"><input type="checkbox" id="cfgFuzzy" checked /> Fuzzy Invoice Ref &amp; Cross-File Dedupe</label>
-          <label class="check-item"><input type="checkbox" id="cfgContra" checked /> Auto-Group Internal Contras (Net 0.00)</label>
-        </div>
-        <div style="display:flex;gap:10px;align-items:center;">
-          <button class="btn btn-outline" id="btnInspectVendor" type="button" disabled>Format &amp; Doc Type Mapper</button>
-          <button class="btn btn-outline" id="btnPreflight" type="button" disabled>1. Verify Files (Preflight)</button>
-          <button class="btn btn-primary" id="btnReconcile" type="button" disabled>2. Confirm &amp; Run Reco</button>
-        </div>
-      </div>
-
-      <!-- Stage-1 Semantic Verification Gate Summary -->
+      <!-- Pre-Check Summary Card -->
       <div class="preflight-card hidden" id="preflightCard">
         <div class="pf-head">
           <div style="display:flex;align-items:center;gap:10px;">
-            <strong style="font-size:14px;">Stage 1 &bull; Semantic Preflight Verification</strong>
+            <strong style="font-size:14px;">Step 1 &bull; Pre-Check Summary</strong>
+            <span class="info-tip" tabindex="0" data-tip="Verifies Debit/Credit signs, closing balance, and invoice reference overlap before running the reconciliation.">i</span>
             <span class="pill pill-gray" id="pfStatusBadge">Pending</span>
           </div>
           <div style="display:flex;gap:8px;align-items:center;" id="pfProfileBar"></div>
@@ -1010,12 +1106,12 @@
       <div class="card">
         <div class="tabs-bar">
           <div class="tabs" id="tabsContainer">
-            <button class="tab-btn active" data-tab="reco_sheet">Reco Sheet <span class="tab-count" id="cntRecoSheet">0</span></button>
-            <button class="tab-btn" data-tab="discrepancies">Action Items &amp; Diffs <span class="tab-count" id="cntDisc">0</span></button>
+            <button class="tab-btn active" data-tab="reco_sheet">Reconciliation Sheet <span class="tab-count" id="cntRecoSheet">0</span></button>
+            <button class="tab-btn" data-tab="discrepancies">Action Items &amp; Differences <span class="tab-count" id="cntDisc">0</span></button>
             <button class="tab-btn" data-tab="all">All Match Groups <span class="tab-count" id="cntAll">0</span></button>
-            <button class="tab-btn" data-tab="combined">Combined Our Books <span class="tab-count" id="cntComb">0</span></button>
-            <button class="tab-btn" data-tab="excluded">Excluded Duplicates <span class="tab-count" id="cntExcl">0</span></button>
-            <button class="tab-btn" data-tab="vendor">Vendor Parsed Ledger <span class="tab-count" id="cntVen">0</span></button>
+            <button class="tab-btn" data-tab="combined">Your Books (Combined) <span class="tab-count" id="cntComb">0</span></button>
+            <button class="tab-btn" data-tab="excluded">Excluded / Duplicates <span class="tab-count" id="cntExcl">0</span></button>
+            <button class="tab-btn" data-tab="vendor">Vendor Ledger (Parsed) <span class="tab-count" id="cntVen">0</span></button>
           </div>
           <div style="display:flex;gap:8px;align-items:center;">
             <label class="check-item hidden" id="lblActiveRecoCols" style="font-size:12px;">
@@ -1064,28 +1160,28 @@
   <div class="modal-backdrop" id="mapperModal">
     <div class="modal">
       <div class="modal-head">
-        <h2>Vendor Statement Format Inspector, Doc Types &amp; Column Mapper</h2>
+        <h2>Vendor Statement Column &amp; Type Mapping</h2>
         <button class="btn btn-outline btn-sm" type="button" onclick="closeMapper()">Close</button>
       </div>
       <div class="modal-body">
         <div class="alert alert-info show" style="margin-bottom:12px;">
-          Configure Header Row, Sign Orientation, Columns, and how each Vendor <strong>Document Type</strong> maps to Reco categories. Save reusable format profiles for one-click runs next month.
+          Match your Vendor file's columns and voucher types below. You can save this setup as a reusable profile for next month.
         </div>
         <div class="map-grid">
           <div class="field">
-            <label for="mapSheet">Excel Sheet</label>
+            <label for="mapSheet">Excel Sheet <span class="info-tip" tabindex="0" data-tip="Choose which worksheet tab in the Excel file contains the vendor ledger.">i</span></label>
             <select id="mapSheet"></select>
           </div>
           <div class="field">
-            <label for="mapHeaderRow">Header Row # (1-based)</label>
+            <label for="mapHeaderRow">Header Row # <span class="info-tip" tabindex="0" data-tip="1-based row number where column titles (Date, Debit, Credit, etc.) start.">i</span></label>
             <input type="number" id="mapHeaderRow" min="1" max="200" />
           </div>
           <div class="field">
-            <label for="mapSignMode">Sign Orientation</label>
+            <label for="mapSignMode">Debit / Credit Meaning <span class="info-tip" tabindex="0" data-tip="Vendor AR = Supplier's books (Invoices in Debit, Payments/CN in Credit). AP Mirror = Your books perspective (Invoices in Credit).">i</span></label>
             <select id="mapSignMode">
               <option value="auto">Auto-Detect</option>
-              <option value="vendor_ar">Vendor AR (Sales/Inv=Dr, Receipt/CN=Cr)</option>
-              <option value="our_ap">AP Mirror (Invoice=Cr, Payment=Dr)</option>
+              <option value="vendor_ar">Vendor AR (Invoices=Dr, Receipts/CN=Cr)</option>
+              <option value="our_ap">AP Mirror (Invoices=Cr, Payments=Dr)</option>
             </select>
           </div>
           <div class="field" style="display:flex;align-items:flex-end;">
@@ -1096,12 +1192,12 @@
         <div class="map-grid" id="colMapSelects"></div>
 
         <div class="field" style="margin:8px 0 10px;">
-          <label for="mapCnKeywords">Credit Note ID / Narration Keywords (comma-separated, optional — e.g. <code>CN-, CRN, CM/, CREDIT NOTE</code>)</label>
-          <input type="text" id="mapCnKeywords" placeholder="Any row whose Voucher No., Ref, or Particulars contains these keywords is treated as Credit Note" />
+          <label for="mapCnKeywords">Credit Note Keywords (Optional) <span class="info-tip" tabindex="0" data-tip="Comma-separated prefixes or words (e.g. CN-, CRN, REBATE-). Any row containing these in Voucher No., Ref, or Particulars is treated as a Credit Note.">i</span></label>
+          <input type="text" id="mapCnKeywords" placeholder="e.g. CN-, CRN, CM/, CREDIT NOTE" />
         </div>
 
         <div id="docTypeMapWrap" style="margin:10px 0;">
-          <div style="font-size:13px;font-weight:700;margin-bottom:6px;">Document Type &rarr; Canonical Category Mapping</div>
+          <div style="font-size:13px;font-weight:700;margin-bottom:6px;">Voucher / Document Type &rarr; Accounting Role <span class="info-tip" tabindex="0" data-tip="Verify how each Document Type in your Vendor file is treated (Invoice, Payment, Credit/TDS Note, TDS Journal, or Ignore).">i</span></div>
           <div class="table-wrap" style="max-height:190px;">
             <table>
               <thead>
@@ -1110,7 +1206,7 @@
                   <th class="num">Count</th>
                   <th class="num">Total Dr</th>
                   <th class="num">Total Cr</th>
-                  <th>Canonical Reco Role</th>
+                  <th>Accounting Role</th>
                 </tr>
               </thead>
               <tbody id="docTypeMapRows"></tbody>
@@ -1365,12 +1461,13 @@
     }
 
     function allUploadsStructurallyValid() {
+      const hasOurBooks = state.files.sap.length > 0 || Boolean(state.files.dyn);
       return (
-        state.files.sap.length > 0 &&
+        hasOurBooks &&
         Boolean(state.files.ven) &&
-        state.validity.sap === true &&
-        state.validity.ven === true &&
-        (!state.files.dyn || state.validity.dyn === true)
+        state.validity.sap !== false &&
+        state.validity.dyn !== false &&
+        state.validity.ven === true
       );
     }
 
@@ -1529,13 +1626,15 @@
 
       $("pfSummaryGrid").innerHTML = `
         <div class="pf-box">
-          <h4>SAP (${sc.files.length} file${sc.files.length > 1 ? "s" : ""})</h4>
-          <div>Raw: <strong>${sc.raw_count}</strong> &bull; Active: <strong>${sc.kept_count}</strong></div>
-          <div>Excluded: UK <strong>${sc.uk_count}</strong>, AB <strong>${sc.ab_count}</strong>, Cross-SAP Dupes <strong>${sc.cross_sap_dupe_count}</strong></div>
-          <div>SAP Net: <strong class="mono">${fmtNum(sc.kept_total)}</strong></div>
+          <h4>SAP ${sc.present ? `(${sc.files.length} file${sc.files.length > 1 ? "s" : ""})` : ""}</h4>
+          ${sc.present
+            ? `<div>Raw: <strong>${sc.raw_count}</strong> &bull; Active: <strong>${sc.kept_count}</strong></div>
+               <div>Excluded: UK <strong>${sc.uk_count}</strong>, AB <strong>${sc.ab_count}</strong>, Cross-SAP Dupes <strong>${sc.cross_sap_dupe_count}</strong></div>
+               <div>SAP Net: <strong class="mono">${fmtNum(sc.kept_total)}</strong></div>`
+            : `<div style="color:var(--subtle);">Not uploaded (Dynamic / Tally-only mode)</div>`}
         </div>
         <div class="pf-box">
-          <h4>Dynamic ERP</h4>
+          <h4>${escHtml(dc.source_type || "Dynamic / Tally")}</h4>
           ${dc.present
             ? `<div>Rows: <strong>${dc.count}</strong> &bull; Blank/JV: <strong>${dc.blank_jv_count}</strong></div>
                <div>TDS Col: <strong>${escHtml(dc.tds_column || "None")}</strong> (${fmtNum(dc.tds_total)})</div>
@@ -1568,6 +1667,14 @@
     }
 
     async function runPreflightVerification() {
+      if (!state.files.sap.length && !state.files.dyn) {
+        showError("Please upload at least one 'Our Books' file (SAP or Dynamic / Tally).");
+        return false;
+      }
+      if (!state.files.ven) {
+        showError("Please upload the Vendor Statement file.");
+        return false;
+      }
       if (!allUploadsStructurallyValid()) return false;
       const btn = $("btnPreflight");
       btn.disabled = true;
@@ -1614,7 +1721,14 @@
     };
 
     async function runReconciliation() {
-      if (!state.files.sap.length || !state.files.ven) return;
+      if (!state.files.sap.length && !state.files.dyn) {
+        showError("Please upload at least one 'Our Books' file (SAP or Dynamic / Tally).");
+        return;
+      }
+      if (!state.files.ven) {
+        showError("Please upload the Vendor Statement file.");
+        return;
+      }
       if (!state.preflight) {
         const ok = await runPreflightVerification();
         if (!ok) return;

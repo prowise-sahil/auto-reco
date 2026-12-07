@@ -92,7 +92,7 @@ def find_matching_profile(
 
 
 def build_preflight_report(
-    sap_parsed: dict[str, Any],
+    sap_parsed: dict[str, Any] | None,
     dyn_parsed: dict[str, Any] | None,
     combined: dict[str, Any],
     vendor_parsed: dict[str, Any],
@@ -106,7 +106,7 @@ def build_preflight_report(
     ven_meta = vendor_parsed["metadata"]
 
     if comb_sum.get("combined_count", 0) == 0:
-        blocking_issues.append("Combined Our Books has 0 active rows after SAP duplicate/clearing filters.")
+        blocking_issues.append("Combined Our Books has 0 active rows (check SAP/Dynamic/Tally uploads and filters).")
 
     if ven_sum.get("sign_polarity_ok") is False:
         blocking_issues.append(
@@ -114,11 +114,13 @@ def build_preflight_report(
             "Open 'Inspect / Map' and switch Sign Orientation."
         )
 
-    for w in sap_parsed.get("warnings", []):
-        review_items.append(f"SAP: {w}")
+    if sap_parsed:
+        for w in sap_parsed.get("warnings", []):
+            review_items.append(f"SAP: {w}")
     if dyn_parsed:
+        src_lbl = dyn_parsed.get("source_type", "Dynamic")
         for w in dyn_parsed.get("warnings", []):
-            review_items.append(f"Dynamic: {w}")
+            review_items.append(f"{src_lbl}: {w}")
     for w in vendor_parsed.get("warnings", []):
         review_items.append(f"Vendor: {w}")
 
@@ -145,7 +147,8 @@ def build_preflight_report(
         "blocking_issues": blocking_issues,
         "review_items": list(dict.fromkeys(review_items)),
         "sap_check": {
-            "files": sap_parsed.get("filenames", [sap_parsed["filename"]]),
+            "present": bool(sap_parsed),
+            "files": sap_parsed.get("filenames", [sap_parsed["filename"]]) if sap_parsed else [],
             "raw_count": comb_sum["sap_raw_count"],
             "kept_count": comb_sum["sap_kept_count"],
             "excluded_count": comb_sum["sap_excluded_count"],
@@ -158,6 +161,7 @@ def build_preflight_report(
         },
         "dynamic_check": {
             "present": bool(dyn_parsed),
+            "source_type": dyn_parsed.get("source_type", "Dynamic") if dyn_parsed else None,
             "filename": dyn_parsed["filename"] if dyn_parsed else None,
             "count": comb_sum["dynamic_count"],
             "total": comb_sum["dynamic_total"],
