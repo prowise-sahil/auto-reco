@@ -18,6 +18,7 @@ from .exporter import export_reconciliation_excel
 from .parsers import (
     combine_our_books,
     parse_dynamic_or_tally_file,
+    parse_sap_file,
     parse_sap_files,
     parse_vendor_file,
 )
@@ -113,6 +114,11 @@ async def _parse_inputs_bundle(
             exclude_filter_values=cfg.get("exclude_filter_values", ["not consider", "not-consider"]),
             exclude_clearing_ab=bool(cfg.get("exclude_clearing_ab", True)),
             dedupe_across_sap=bool(cfg.get("dedupe_sap_duplicates", True)),
+            header_row_override=cfg.get("sap_header_row"),
+            column_map_override=cfg.get("sap_column_map"),
+            doc_type_overrides=cfg.get("sap_doc_type_overrides"),
+            sign_mode=cfg.get("sap_sign_mode", "our_ap"),
+            cn_keywords=cfg.get("sap_cn_keywords"),
         )
         if sap_items
         else None
@@ -125,6 +131,11 @@ async def _parse_inputs_bundle(
             dyn_bytes_name[1],
             sheet_name=cfg.get("dynamic_sheet_name"),
             dynamic_tds_col=cfg.get("dynamic_tds_col"),
+            header_row_override=cfg.get("dynamic_header_row"),
+            column_map_override=cfg.get("dynamic_column_map"),
+            doc_type_overrides=cfg.get("dynamic_doc_type_overrides"),
+            sign_mode=cfg.get("dynamic_sign_mode", "our_ap"),
+            cn_keywords=cfg.get("dynamic_cn_keywords"),
         )
 
     combined = combine_our_books(
@@ -205,6 +216,11 @@ async def validate_uploaded_file(
                 exclude_filter_values=cfg.get("exclude_filter_values", ["not consider", "not-consider"]),
                 exclude_clearing_ab=bool(cfg.get("exclude_clearing_ab", True)),
                 dedupe_across_sap=bool(cfg.get("dedupe_sap_duplicates", True)),
+                header_row_override=cfg.get("sap_header_row"),
+                column_map_override=cfg.get("sap_column_map"),
+                doc_type_overrides=cfg.get("sap_doc_type_overrides"),
+                sign_mode=cfg.get("sap_sign_mode", "our_ap"),
+                cn_keywords=cfg.get("sap_cn_keywords"),
             )
             file_note = f"{len(items)} files • " if len(items) > 1 else ""
             dupe_note = (
@@ -237,6 +253,11 @@ async def validate_uploaded_file(
                 fname,
                 sheet_name=cfg.get("dynamic_sheet_name"),
                 dynamic_tds_col=cfg.get("dynamic_tds_col"),
+                header_row_override=cfg.get("dynamic_header_row"),
+                column_map_override=cfg.get("dynamic_column_map"),
+                doc_type_overrides=cfg.get("dynamic_doc_type_overrides"),
+                sign_mode=cfg.get("dynamic_sign_mode", "our_ap"),
+                cn_keywords=cfg.get("dynamic_cn_keywords"),
             )
             src_type = parsed.get("source_type", "Dynamics")
             tds_note = (
@@ -306,7 +327,7 @@ async def validate_uploaded_file(
 
     except ValueError as exc:
         msg = str(exc)
-        can_map = role_norm in {"ven", "vendor"} and "Wrong file uploaded" not in msg and "is empty" not in msg
+        can_map = role_norm in {"ven", "vendor", "sap", "dyn", "dynamic", "tally"} and "Wrong file uploaded" not in msg and "is empty" not in msg
         return JSONResponse(
             status_code=400,
             content={"valid": False, "role": role_norm, "detail": msg, "can_map": can_map},
@@ -356,6 +377,143 @@ async def inspect_vendor(
             "headers": parsed["headers"],
             "header_fingerprint": fp,
             "matched_profile": matched_profile,
+            "column_map": parsed["column_map"],
+            "sign_mode": parsed["sign_mode"],
+            "metadata": parsed["metadata"],
+            "summary": parsed["summary"],
+            "doc_type_breakdown": parsed.get("doc_type_breakdown", []),
+            "raw_preview": parsed["raw_preview"],
+            "parsed_preview": parsed["entries"][:40],
+            "validation_errors": parsed.get("validation_errors", []),
+            "warnings": parsed.get("warnings", []),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/inspect-file")
+async def inspect_any_file(
+    role: str = Form("vendor"),
+    file: UploadFile = File(...),
+    sheet_name: str | None = Form(None),
+    header_row: int | None = Form(None),
+    column_map_json: str | None = Form(None),
+    sign_mode: str = Form("auto"),
+    doc_type_overrides_json: str | None = Form(None),
+    cn_keywords_json: str | None = Form(None),
+    config_json: str = Form("{}"),
+) -> dict[str, Any]:
+    """Inspect SAP, Tally, Dynamics, or Vendor files and return structure, doc types, and column map."""
+    try:
+        raw_bytes = await file.read()
+        fname = file.filename or f"{role}.csv"
+        role_norm = (role or "vendor").strip().lower()
+        col_map = json.loads(column_map_json) if column_map_json else None
+        dt_overrides = json.loads(doc_type_overrides_json) if doc_type_overrides_json else None
+        cn_kws = json.loads(cn_keywords_json) if cn_keywords_json else None
+        cfg = _parse_cfg(config_json)
+
+        if role_norm == "sap":
+            parsed = parse_sap_file(
+                raw_bytes,
+                fname,
+                sheet_name=sheet_name or None,
+                exclude_doc_types=cfg.get("exclude_doc_types", ["UK"]),
+                exclude_filter_col=cfg.get("exclude_filter_col"),
+                exclude_filter_values=cfg.get("exclude_filter_values", ["not consider", "not-consider"]),
+                exclude_clearing_ab=bool(cfg.get("exclude_clearing_ab", True)),
+                header_row_override=header_row,
+                column_map_override=col_map,
+                doc_type_overrides=dt_overrides,
+                sign_mode=sign_mode or "our_ap",
+                cn_keywords=cn_kws,
+            )
+            return {
+                "filename": parsed["filename"],
+                "role": "sap",
+                "source_type": parsed.get("source_type", "SAP"),
+                "format": parsed["format"],
+                "sheets": parsed["sheets"],
+                "selected_sheet": parsed["selected_sheet"],
+                "header_row": parsed["header_row"],
+                "headers": parsed.get("headers", []),
+                "header_fingerprint": compute_header_fingerprint(parsed.get("headers", [])),
+                "matched_profile": None,
+                "column_map": parsed.get("column_map", {}),
+                "sign_mode": parsed.get("sign_mode", "our_ap"),
+                "metadata": {},
+                "summary": {
+                    "count": parsed["kept_count"],
+                    "excluded_count": parsed["excluded_count"],
+                    "net_total": parsed["kept_total"],
+                },
+                "doc_type_breakdown": parsed.get("doc_type_breakdown", []),
+                "raw_preview": parsed.get("raw_preview", []),
+                "parsed_preview": parsed["kept"][:40],
+                "validation_errors": [],
+                "warnings": parsed.get("warnings", []),
+            }
+
+        if role_norm in {"dyn", "dynamic", "tally"}:
+            parsed = parse_dynamic_or_tally_file(
+                raw_bytes,
+                fname,
+                sheet_name=sheet_name or None,
+                dynamic_tds_col=cfg.get("dynamic_tds_col"),
+                header_row_override=header_row,
+                column_map_override=col_map,
+                doc_type_overrides=dt_overrides,
+                sign_mode=sign_mode or "our_ap",
+                cn_keywords=cn_kws,
+            )
+            return {
+                "filename": parsed["filename"],
+                "role": "dynamic",
+                "source_type": parsed.get("source_type", "Dynamics"),
+                "format": parsed["format"],
+                "sheets": parsed["sheets"],
+                "selected_sheet": parsed["selected_sheet"],
+                "header_row": parsed["header_row"],
+                "headers": parsed.get("headers", []),
+                "header_fingerprint": compute_header_fingerprint(parsed.get("headers", [])),
+                "matched_profile": None,
+                "column_map": parsed.get("column_map", {}),
+                "sign_mode": parsed.get("sign_mode", "our_ap"),
+                "metadata": {},
+                "summary": {
+                    "count": parsed["count"],
+                    "net_total": parsed["total"],
+                    "tds_total": parsed.get("tds_total", 0.0),
+                },
+                "doc_type_breakdown": parsed.get("doc_type_breakdown", []),
+                "raw_preview": parsed.get("raw_preview", []),
+                "parsed_preview": parsed["entries"][:40],
+                "validation_errors": parsed.get("validation_errors", []),
+                "warnings": parsed.get("warnings", []),
+            }
+
+        parsed = parse_vendor_file(
+            raw_bytes,
+            fname,
+            sheet_name=sheet_name or None,
+            header_row_override=header_row,
+            column_map_override=col_map,
+            sign_mode=sign_mode or "auto",
+            strict=False,
+            doc_type_overrides=dt_overrides,
+            cn_keywords=cn_kws,
+        )
+        return {
+            "filename": parsed["filename"],
+            "role": "vendor",
+            "source_type": "Vendor",
+            "format": parsed["format"],
+            "sheets": parsed["sheets"],
+            "selected_sheet": parsed["selected_sheet"],
+            "header_row": parsed["header_row"],
+            "headers": parsed["headers"],
+            "header_fingerprint": compute_header_fingerprint(parsed["headers"]),
+            "matched_profile": find_matching_profile(parsed["headers"]),
             "column_map": parsed["column_map"],
             "sign_mode": parsed["sign_mode"],
             "metadata": parsed["metadata"],

@@ -134,6 +134,32 @@ _SAP_INVOICE_TYPES = {"RE", "RN", "KR", "DR", "RV", "KN", "KA", "DA"}
 _SAP_PAYMENT_TYPES = {"KZ", "DZ", "ZR", "BT", "DF"}
 _SAP_CREDIT_NOTE_TYPES = {"KG", "KC", "DG", "DS", "RG", "RA", "RF", "DN", "TD"}
 
+_VALID_OVERRIDE_CATS = {"Invoice", "Payment", "Credit/TDS Note", "TDS Journal", "Ignore"}
+
+
+def _build_our_books_doc_type_breakdown(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build per-Document-Type summary rows compatible with the Column & Type Mapper UI."""
+    buckets: dict[str, dict[str, Any]] = {}
+    for e in entries:
+        dt_label = str(e.get("doc_type") or "(Blank)").strip() or "(Blank)"
+        b = buckets.setdefault(
+            dt_label,
+            {
+                "doc_type": dt_label,
+                "count": 0,
+                "total_dr": 0.0,
+                "total_cr": 0.0,
+                "detected_category": e.get("category") or "Invoice",
+            },
+        )
+        b["count"] += 1
+        amt = float(e.get("net_amount") or 0.0)
+        if amt >= 0:
+            b["total_dr"] = round(b["total_dr"] + amt, 2)
+        else:
+            b["total_cr"] = round(b["total_cr"] + abs(amt), 2)
+    return sorted(buckets.values(), key=lambda x: (-x["count"], x["doc_type"]))
+
 
 def parse_sap_file(
     file_bytes: bytes,
@@ -143,6 +169,11 @@ def parse_sap_file(
     exclude_filter_col: str | None = None,
     exclude_filter_values: list[str] | None = None,
     exclude_clearing_ab: bool = True,
+    header_row_override: int | None = None,
+    column_map_override: dict[str, int | None] | None = None,
+    doc_type_overrides: dict[str, str] | None = None,
+    sign_mode: str = "our_ap",
+    cn_keywords: list[str] | None = None,
 ) -> dict[str, Any]:
     """Parse SAP vendor line-item export, drop footer totals, and apply duplicate/clearing filters."""
     grid, sheets, selected_sheet, fmt = load_raw_grid(file_bytes, filename, sheet_name)
@@ -165,17 +196,20 @@ def parse_sap_file(
         if x.strip()
     }
 
-    hdr_idx = _detect_header_row(
-        grid,
-        [
-            ["document type", "doc type"],
-            ["document number", "doc no", "document no"],
-            ["posting date"],
-            ["amount in local currency", "amount in lc", "local currency amount", "amount"],
-            ["reference", "ref"],
-            ["for it"],
-        ],
-    )
+    if header_row_override is not None and header_row_override >= 1:
+        hdr_idx = max(0, min(len(grid) - 1, header_row_override - 1))
+    else:
+        hdr_idx = _detect_header_row(
+            grid,
+            [
+                ["document type", "doc type"],
+                ["document number", "doc no", "document no"],
+                ["posting date"],
+                ["amount in local currency", "amount in lc", "local currency amount", "amount"],
+                ["reference", "ref"],
+                ["for it"],
+            ],
+        )
     headers = grid[hdr_idx]
 
     col_doc_type = _find_col(headers, ["Document Type", "Doc Type", "Doc. Type", "Type"])
@@ -222,10 +256,74 @@ def parse_sap_file(
         and "document number" not in hdr_norm
         and "amount in local currency" not in hdr_norm
     ):
-        raise ValueError(
-            f"Wrong file uploaded for SAP ('{filename}'): this looks like a Vendor Statement / Tally ledger. "
-            f"Please upload this file in the Vendor slot."
+        tally_res = parse_our_tally_file(
+            file_bytes,
+            filename,
+            sheet_name=sheet_name,
+            header_row_override=header_row_override,
+            column_map_override=column_map_override,
+            sign_mode=sign_mode or "our_ap",
+            doc_type_overrides=doc_type_overrides,
+            cn_keywords=cn_keywords,
         )
+        kept = tally_res["entries"]
+        warnings = list(tally_res.get("warnings", []))
+        warnings.insert(
+            0,
+            f"Detected Tally ledger format in '{filename}' — parsed as Our Books (Tally).",
+        )
+        return {
+            "filename": filename,
+            "filenames": [filename],
+            "source_type": "Tally",
+            "format": tally_res["format"],
+            "sheets": tally_res["sheets"],
+            "selected_sheet": tally_res["selected_sheet"],
+            "header_row": tally_res["header_row"],
+            "headers": tally_res.get("headers", []),
+            "column_map": tally_res.get("column_map", {}),
+            "sign_mode": tally_res.get("sign_mode", "our_ap"),
+            "doc_type_breakdown": tally_res.get("doc_type_breakdown", []),
+            "raw_preview": tally_res.get("raw_preview", []),
+            "raw_valid_count": len(kept),
+            "excluded_count": 0,
+            "kept_count": len(kept),
+            "kept_total": tally_res["total"],
+            "excluded_total": 0.0,
+            "kept": kept,
+            "excluded": [],
+            "footer_notes": tally_res.get("footer_notes", []),
+            "warnings": warnings,
+            "filter_breakdown": {
+                "uk_count": 0,
+                "ab_count": 0,
+                "not_consider_count": 0,
+                "cross_sap_dupe_count": 0,
+                "footer_rows_skipped": len(tally_res.get("footer_notes", [])),
+            },
+        }
+
+    if column_map_override:
+        def _ov(role: str, default: int | None) -> int | None:
+            if role in column_map_override:
+                v = column_map_override[role]
+                return v if (isinstance(v, int) and 0 <= v < len(headers)) else None
+            return default
+
+        col_post_dt = _ov("date", col_post_dt)
+        col_doc_type = _ov("vch_type", col_doc_type)
+        col_doc_no = _ov("vch_no", col_doc_no)
+        col_ref = _ov("ref", col_ref)
+        col_pay_ref = _ov("alt_ref", col_pay_ref)
+        col_text = _ov("particulars", col_text)
+        col_amt = _ov("amount", col_amt)
+        col_wht = _ov("tds", col_wht)
+
+    norm_sap_overrides = {
+        str(k).strip().upper(): str(v).strip()
+        for k, v in (doc_type_overrides or {}).items()
+        if str(k).strip() and str(v).strip()
+    }
 
     missing_sap: list[str] = []
     if col_doc_type is None:
@@ -321,8 +419,17 @@ def parse_sap_file(
             )
         )
 
-        # Categorize transaction type using SAP Master Document Type table
-        if is_manual_tds_kr:
+        # Categorize transaction type using SAP Master Document Type table (with optional GUI override)
+        ov_cat = norm_sap_overrides.get(doc_type.upper()) or norm_sap_overrides.get("(BLANK)" if not doc_type else "")
+        if ov_cat in _VALID_OVERRIDE_CATS:
+            if ov_cat == "Ignore":
+                reasons.append(f"Ignored Document Type ({doc_type or 'Blank'}) via Mapper")
+                category = "Ignore"
+            elif ov_cat == "TDS Journal":
+                category = "Credit/TDS Note"
+            else:
+                category = ov_cat
+        elif is_manual_tds_kr:
             category = "Credit/TDS Note"
         elif doc_type in _SAP_CREDIT_NOTE_TYPES or ("credit" in for_it_raw.lower()) or ("tds" in for_it_raw.lower()):
             category = "Credit/TDS Note"
@@ -415,11 +522,30 @@ def parse_sap_file(
     return {
         "filename": filename,
         "filenames": [filename],
+        "source_type": "SAP",
         "format": fmt,
         "sheets": sheets,
         "selected_sheet": selected_sheet,
         "header_row": hdr_idx + 1,
-        "headers": [h for h in headers if h],
+        "headers": [h if h else f"Col {i + 1}" for i, h in enumerate(headers)],
+        "column_map": {
+            "date": col_post_dt if col_post_dt is not None else col_doc_dt,
+            "vch_type": col_doc_type,
+            "vch_no": col_doc_no,
+            "ref": col_ref,
+            "alt_ref": col_pay_ref,
+            "particulars": col_text,
+            "amount": col_amt,
+            "tds": col_wht,
+            "debit": None,
+            "credit": None,
+            "drcr": None,
+            "credit_note": None,
+            "credit_note_ref": None,
+        },
+        "sign_mode": "our_ap",
+        "doc_type_breakdown": _build_our_books_doc_type_breakdown(kept + excluded),
+        "raw_preview": [r[:18] for r in grid[:15]],
         "raw_valid_count": len(kept) + len(excluded),
         "excluded_count": len(excluded),
         "kept_count": len(kept),
@@ -451,6 +577,11 @@ def parse_sap_files(
     exclude_filter_values: list[str] | None = None,
     exclude_clearing_ab: bool = True,
     dedupe_across_sap: bool = True,
+    header_row_override: int | None = None,
+    column_map_override: dict[str, int | None] | None = None,
+    doc_type_overrides: dict[str, str] | None = None,
+    sign_mode: str = "our_ap",
+    cn_keywords: list[str] | None = None,
 ) -> dict[str, Any]:
     """Parse one or more SAP files, merge them, and eliminate exact duplicate rows across SAP exports."""
     if not file_items:
@@ -466,6 +597,11 @@ def parse_sap_files(
             exclude_filter_col=exclude_filter_col,
             exclude_filter_values=exclude_filter_values,
             exclude_clearing_ab=exclude_clearing_ab,
+            header_row_override=header_row_override,
+            column_map_override=column_map_override,
+            doc_type_overrides=doc_type_overrides,
+            sign_mode=sign_mode,
+            cn_keywords=cn_keywords,
         )
 
     from collections import Counter
@@ -479,6 +615,11 @@ def parse_sap_files(
             exclude_filter_col=exclude_filter_col,
             exclude_filter_values=exclude_filter_values,
             exclude_clearing_ab=exclude_clearing_ab,
+            header_row_override=header_row_override if idx == 0 else None,
+            column_map_override=column_map_override,
+            doc_type_overrides=doc_type_overrides,
+            sign_mode=sign_mode,
+            cn_keywords=cn_keywords,
         )
         for idx, (b, fname) in enumerate(file_items)
     ]
@@ -641,6 +782,9 @@ def parse_dynamic_file(
     filename: str,
     sheet_name: str | None = None,
     dynamic_tds_col: str | int | None = None,
+    header_row_override: int | None = None,
+    column_map_override: dict[str, int | None] | None = None,
+    doc_type_overrides: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Parse Microsoft Dynamics (NAV/BC) vendor ledger export."""
     grid, sheets, selected_sheet, fmt = load_raw_grid(file_bytes, filename, sheet_name)
@@ -648,17 +792,20 @@ def parse_dynamic_file(
     if not grid:
         raise ValueError("Dynamic file appears to be empty.")
 
-    hdr_idx = _detect_header_row(
-        grid,
-        [
-            ["document no", "doc no"],
-            ["external document no", "external doc no", "ext doc no"],
-            ["document type", "doc type"],
-            ["posting date"],
-            ["amount", "amount (lcy)", "original amount"],
-            ["tds"],
-        ],
-    )
+    if header_row_override is not None and header_row_override >= 1:
+        hdr_idx = max(0, min(len(grid) - 1, header_row_override - 1))
+    else:
+        hdr_idx = _detect_header_row(
+            grid,
+            [
+                ["document no", "doc no"],
+                ["external document no", "external doc no", "ext doc no"],
+                ["document type", "doc type"],
+                ["posting date"],
+                ["amount", "amount (lcy)", "original amount"],
+                ["tds"],
+            ],
+        )
     headers = grid[hdr_idx]
 
     col_post_dt = _find_col(headers, ["Posting Date", "Post Date"])
@@ -709,6 +856,28 @@ def parse_dynamic_file(
             f"Wrong file uploaded for Dynamic ('{filename}'): this looks like a Vendor Statement / Tally ledger. "
             f"Please upload this file in the Vendor slot."
         )
+
+    if column_map_override:
+        def _ov_dyn(role: str, default: int | None) -> int | None:
+            if role in column_map_override:
+                v = column_map_override[role]
+                return v if (isinstance(v, int) and 0 <= v < len(headers)) else None
+            return default
+
+        col_post_dt = _ov_dyn("date", col_post_dt)
+        col_doc_type = _ov_dyn("vch_type", col_doc_type)
+        col_doc_no = _ov_dyn("vch_no", col_doc_no)
+        col_ext_ref = _ov_dyn("ref", col_ext_ref)
+        col_pay_ref = _ov_dyn("alt_ref", col_pay_ref)
+        col_desc = _ov_dyn("particulars", col_desc)
+        col_amt = _ov_dyn("amount", col_amt)
+        col_tds = _ov_dyn("tds", col_tds)
+
+    norm_dyn_overrides = {
+        str(k).strip().upper(): str(v).strip()
+        for k, v in (doc_type_overrides or {}).items()
+        if str(k).strip() and str(v).strip()
+    }
 
     missing_dyn: list[str] = []
     if col_doc_type is None:
@@ -810,7 +979,14 @@ def parse_dynamic_file(
         if is_blank_or_jv:
             blank_jv_count += 1
 
-        if "invoice" in dt_lower:
+        ov_cat = norm_dyn_overrides.get(doc_type.upper()) or norm_dyn_overrides.get(
+            "(BLANK)" if not doc_type else ""
+        )
+        if ov_cat in _VALID_OVERRIDE_CATS:
+            if ov_cat == "Ignore":
+                continue
+            category = "Credit/TDS Note" if ov_cat == "TDS Journal" else ov_cat
+        elif "invoice" in dt_lower:
             category = "Invoice"
         elif "payment" in dt_lower:
             category = "Payment"
@@ -882,11 +1058,30 @@ def parse_dynamic_file(
 
     return {
         "filename": filename,
+        "source_type": "Dynamics",
         "format": fmt,
         "sheets": sheets,
         "selected_sheet": selected_sheet,
         "header_row": hdr_idx + 1,
-        "headers": [h for h in headers if h],
+        "headers": [h if h else f"Col {i + 1}" for i, h in enumerate(headers)],
+        "column_map": {
+            "date": col_post_dt if col_post_dt is not None else col_doc_dt,
+            "vch_type": col_doc_type,
+            "vch_no": col_doc_no,
+            "ref": col_ext_ref,
+            "alt_ref": col_pay_ref,
+            "particulars": col_desc,
+            "amount": col_amt,
+            "tds": col_tds,
+            "debit": None,
+            "credit": None,
+            "drcr": None,
+            "credit_note": None,
+            "credit_note_ref": None,
+        },
+        "sign_mode": "our_ap",
+        "doc_type_breakdown": _build_our_books_doc_type_breakdown(entries),
+        "raw_preview": [r[:18] for r in grid[:15]],
         "tds_column": tds_col_source or None,
         "tds_total": dyn_tds_total,
         "blank_jv_count": blank_jv_count,
@@ -906,14 +1101,24 @@ def parse_our_tally_file(
     file_bytes: bytes,
     filename: str,
     sheet_name: str | None = None,
+    header_row_override: int | None = None,
+    column_map_override: dict[str, int | None] | None = None,
+    sign_mode: str = "our_ap",
+    doc_type_overrides: dict[str, str] | None = None,
+    cn_keywords: list[str] | None = None,
+    strict: bool = True,
 ) -> dict[str, Any]:
     """Parse an internal Tally ledger (Our Books perspective) into canonical Our Books entries."""
     parsed = parse_vendor_file(
         file_bytes,
         filename,
         sheet_name=sheet_name,
-        sign_mode="our_ap",
-        strict=True,
+        header_row_override=header_row_override,
+        column_map_override=column_map_override,
+        sign_mode=sign_mode or "our_ap",
+        strict=strict,
+        doc_type_overrides=doc_type_overrides,
+        cn_keywords=cn_keywords,
     )
     entries: list[dict[str, Any]] = []
     for idx, e in enumerate(parsed["entries"], 1):
@@ -962,6 +1167,12 @@ def parse_our_tally_file(
         "sheets": parsed["sheets"],
         "selected_sheet": parsed["selected_sheet"],
         "header_row": parsed["header_row"],
+        "headers": parsed.get("headers", []),
+        "column_map": parsed.get("column_map", {}),
+        "sign_mode": parsed.get("sign_mode", "our_ap"),
+        "doc_type_breakdown": parsed.get("doc_type_breakdown", []),
+        "raw_preview": parsed.get("raw_preview", []),
+        "validation_errors": parsed.get("validation_errors", []),
         "entries": entries,
         "count": len(entries),
         "total": round(sum(x["net_amount"] for x in entries), 2),
@@ -978,21 +1189,29 @@ def parse_dynamic_or_tally_file(
     filename: str,
     sheet_name: str | None = None,
     dynamic_tds_col: str | int | None = None,
+    header_row_override: int | None = None,
+    column_map_override: dict[str, int | None] | None = None,
+    doc_type_overrides: dict[str, str] | None = None,
+    sign_mode: str = "our_ap",
+    cn_keywords: list[str] | None = None,
 ) -> dict[str, Any]:
     """Parse either a Microsoft Dynamics export or an internal Tally ledger (Our Books)."""
     grid, _, _, _ = load_raw_grid(file_bytes, filename, sheet_name)
     grid = pad_grid(grid)
     if grid:
-        hdr_idx = _detect_header_row(
-            grid,
-            [
-                ["document no", "doc no", "vch no", "voucher no"],
-                ["external document no", "particulars", "narration"],
-                ["document type", "vch type", "voucher type"],
-                ["posting date", "date"],
-                ["amount", "debit", "credit"],
-            ],
-        )
+        if header_row_override is not None and header_row_override >= 1:
+            hdr_idx = max(0, min(len(grid) - 1, header_row_override - 1))
+        else:
+            hdr_idx = _detect_header_row(
+                grid,
+                [
+                    ["document no", "doc no", "vch no", "voucher no"],
+                    ["external document no", "particulars", "narration"],
+                    ["document type", "vch type", "voucher type"],
+                    ["posting date", "date"],
+                    ["amount", "debit", "credit"],
+                ],
+            )
         hdr_norm = {_norm_header(h) for h in grid[hdr_idx] if h.strip()}
         looks_like_tally = (
             ("vch type" in hdr_norm or "particulars" in hdr_norm or "voucher type" in hdr_norm)
@@ -1001,9 +1220,26 @@ def parse_dynamic_or_tally_file(
             and "document no" not in hdr_norm
         )
         if looks_like_tally:
-            return parse_our_tally_file(file_bytes, filename, sheet_name=sheet_name)
+            return parse_our_tally_file(
+                file_bytes,
+                filename,
+                sheet_name=sheet_name,
+                header_row_override=header_row_override,
+                column_map_override=column_map_override,
+                sign_mode=sign_mode,
+                doc_type_overrides=doc_type_overrides,
+                cn_keywords=cn_keywords,
+            )
 
-    res = parse_dynamic_file(file_bytes, filename, sheet_name=sheet_name, dynamic_tds_col=dynamic_tds_col)
+    res = parse_dynamic_file(
+        file_bytes,
+        filename,
+        sheet_name=sheet_name,
+        dynamic_tds_col=dynamic_tds_col,
+        header_row_override=header_row_override,
+        column_map_override=column_map_override,
+        doc_type_overrides=doc_type_overrides,
+    )
     res.setdefault("source_type", "Dynamics")
     return res
 
@@ -1226,6 +1462,12 @@ def _auto_detect_vendor_columns(headers: list[str], data_rows: list[list[str]]) 
             "Cheque No",
         ],
     )
+    if col_ref is None:
+        for cand in ("Invoice No", "Invoice Number", "Inv No", "Bill No"):
+            c_idx = _find_col(headers, [cand])
+            if c_idx is not None and c_idx != col_vch_no:
+                col_ref = c_idx
+                break
     col_alt_ref = None
     for cand in ("UTR / Cheque No", "UTR", "Reference", "Ref No", "Common COLUMNS"):
         c_idx = _find_col(headers, [cand])
@@ -1534,6 +1776,14 @@ def parse_vendor_file(
     vch_type_populated = sum(1 for r in data_rows if _get(r, "vch_type"))
     is_tally_style = has_vch_type_col and vch_type_populated > 0
 
+    # Tally CSV exports often put "By"/"To" in Particulars and the actual ledger name / New Ref / Opening Balance in the next unnamed column
+    part_col = col_map.get("particulars")
+    part_extra_col = (
+        part_col + 1
+        if part_col is not None and part_col + 1 < len(headers) and not headers[part_col + 1].strip()
+        else None
+    )
+
     raw_txns: list[dict[str, Any]] = []
     opening_raw: tuple[float, float, float, str] | None = None
     closing_balance_reported: float | None = None
@@ -1548,7 +1798,19 @@ def parse_vendor_file(
         row_num = hdr_idx + 2 + offset
         row_date = parsed_dates[offset]
         drcr_tag = _get(row, "drcr").upper()
-        part = _get(row, "particulars")
+        part_raw = _get(row, "particulars")
+        part_extra = (
+            row[part_extra_col].strip()
+            if part_extra_col is not None and part_extra_col < len(row)
+            else ""
+        )
+        if part_extra:
+            if part_raw.lower() in {"by", "to", "dr", "cr", ""}:
+                part = part_extra
+            else:
+                part = f"{part_raw} {part_extra}".strip()
+        else:
+            part = part_raw
         vtype = _get(row, "vch_type")
         vno = _get(row, "vch_no")
         ref = _get(row, "ref")
@@ -1573,6 +1835,8 @@ def parse_vendor_file(
         # 2. Detect Closing Balance row
         if "closing balance" in part_lower or "closing bal" in part_lower or "c/f" in part_lower:
             raw_bal = max(abs(dr_val), abs(cr_val), abs(amt_val))
+            if raw_bal == 0 and ref:
+                raw_bal = abs(parse_number(ref))
             # In Tally T-account, Dr closing balance sits in Credit column with "Dr" indicator
             if drcr_tag == "DR" or (cr_val > 0 and dr_val == 0 and drcr_tag != "CR"):
                 closing_balance_reported = raw_bal
@@ -1613,12 +1877,20 @@ def parse_vendor_file(
         has_inline_drcr_suffix = _row_has_drcr_suffix(
             row, [col_map["debit"], col_map["credit"], col_map["amount"]]
         )
+        is_bill_ref_sub = part_lower in {
+            "new ref",
+            "agst ref",
+            "against ref",
+            "on account",
+            "advance",
+        } or part_lower.startswith(("new ref ", "agst ref ", "against ref "))
+
         is_sub_detail = False
         if is_tally_style:
             if not vtype and not drcr_tag:
                 # Even if Date or Reference is filled (like Row 47 TDS FY 2025-26),
                 # missing Vch Type + missing Vch No in Tally style means sub-detail line!
-                if not vno or has_inline_drcr_suffix or in_details_block:
+                if is_bill_ref_sub or not vno or has_inline_drcr_suffix or in_details_block:
                     is_sub_detail = True
         else:
             # Non-Tally generic format: sub-detail only if no date AND no ref/vno AND inside details block
@@ -1628,7 +1900,16 @@ def parse_vendor_file(
         if is_sub_detail and raw_txns:
             parent = raw_txns[-1]
             sub_amt = dr_val if dr_val else (cr_val if cr_val else amt_val)
+            if sub_amt == 0 and is_bill_ref_sub and vno:
+                sub_amt = abs(parse_number(vno))
             sub_side = dr_tag or cr_tag or amt_tag or ("Dr" if dr_val else ("Cr" if cr_val else ""))
+            if not sub_side and is_bill_ref_sub:
+                raw_dr_cell = _get(row, "debit").strip().upper()
+                raw_cr_cell = _get(row, "credit").strip().upper()
+                if raw_dr_cell in {"DR", "CR"}:
+                    sub_side = raw_dr_cell.title()
+                elif raw_cr_cell in {"DR", "CR"}:
+                    sub_side = raw_cr_cell.title()
             parent["sub_details"].append(
                 {
                     "row_number": row_num,
@@ -1638,7 +1919,14 @@ def parse_vendor_file(
                     "ref": ref,
                 }
             )
-            if "tds" in part_lower:
+            if is_bill_ref_sub:
+                if ref:
+                    norm_bill_ref = normalize_ref_strict(ref)
+                    if not parent["ref"]:
+                        parent["ref"] = norm_bill_ref
+                    elif not parent["alt_ref"] and norm_bill_ref != parent["ref"]:
+                        parent["alt_ref"] = norm_bill_ref
+            elif "tds" in part_lower:
                 parent["sub_tds"] = round(parent["sub_tds"] + sub_amt, 2)
                 if not parent["ref"] and ref:
                     parent["ref"] = ref

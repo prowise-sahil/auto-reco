@@ -852,6 +852,79 @@ class TestVendorRecoFormats(unittest.TestCase):
         self.assertEqual(body["reco_sheet"]["variance_check"], 0.0)
         self.assertEqual(body["reco_summary"]["unexplained_variance"], 0.0)
 
+    def test_tally_by_to_billwise_csv_in_sap_and_dynamic_slots(self) -> None:
+        tally_csv = "\n".join(
+            [
+                "Play Panda,,,,,,,",
+                "1-Apr-26 to 31-Mar-27,,,,,,,",
+                "Date,Particulars,,invoice no,Vch Type,Vch No.,Debit,Credit",
+                "2026-04-01,By,Opening Balance,,,,,177985",
+                "2026-04-01,By,GST Purchase @18%,,Purchase,PUR/0006/26-27,,1510",
+                ",,New Ref,2/26-27,,1510,Cr,",
+                "2026-07-23,To,SBI bank A/c # 43052996293,,Payment,1154,70845,",
+                ",,Agst Ref,2315/25-26,,16959,Dr,",
+                "112753,,,,,,,377380",
+                ",To,Closing Balance,264627,,,,",
+                "377380,,,,,,,377380",
+            ]
+        ).encode("utf-8")
+
+        client = TestClient(app)
+
+        # Accepted in SAP/Tally slot
+        r_sap = client.post(
+            "/api/validate-file",
+            files=[("file", ("tally.csv", tally_csv, "text/csv"))],
+            data={"role": "sap", "config_json": "{}"},
+        )
+        self.assertEqual(r_sap.status_code, 200, r_sap.text)
+        self.assertIn("2 active", r_sap.json()["summary"])
+
+        # Accepted in Tally/Dynamics slot with bill-wise invoice no extracted
+        r_dyn = client.post(
+            "/api/validate-file",
+            files=[("file", ("tally.csv", tally_csv, "text/csv"))],
+            data={"role": "dynamic", "config_json": "{}"},
+        )
+        self.assertEqual(r_dyn.status_code, 200, r_dyn.text)
+        self.assertEqual(r_dyn.json()["details"]["source_type"], "Tally")
+
+        from backend.parsers import parse_our_tally_file
+        parsed = parse_our_tally_file(tally_csv, "tally.csv")
+        self.assertEqual(parsed["count"], 2)
+        self.assertEqual(parsed["entries"][0]["ext_ref"], "2/26-27")
+        self.assertEqual(parsed["entries"][0]["text"], "GST Purchase @18%")
+        self.assertEqual(parsed["entries"][1]["net_amount"], 70845.0)
+        self.assertEqual(parsed["entries"][1]["ext_ref"], "2315/25-26")
+
+        # Unified /api/inspect-file works for SAP, Dynamic/Tally, and Vendor
+        ins_sap = client.post(
+            "/api/inspect-file",
+            files=[("file", ("sap.xlsx", self.sap_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))],
+            data={"role": "sap"},
+        )
+        self.assertEqual(ins_sap.status_code, 200, ins_sap.text)
+        self.assertEqual(ins_sap.json()["source_type"], "SAP")
+        self.assertIn("doc_type_breakdown", ins_sap.json())
+
+        ins_dyn = client.post(
+            "/api/inspect-file",
+            files=[("file", ("dyn.xlsx", self.dyn_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))],
+            data={"role": "dynamic"},
+        )
+        self.assertEqual(ins_dyn.status_code, 200, ins_dyn.text)
+        self.assertEqual(ins_dyn.json()["source_type"], "Dynamics")
+        self.assertIsNotNone(ins_dyn.json()["column_map"]["vch_no"])
+
+        ins_tally = client.post(
+            "/api/inspect-file",
+            files=[("file", ("tally.csv", tally_csv, "text/csv"))],
+            data={"role": "sap"},
+        )
+        self.assertEqual(ins_tally.status_code, 200, ins_tally.text)
+        self.assertEqual(ins_tally.json()["source_type"], "Tally")
+        self.assertEqual(ins_tally.json()["column_map"]["ref"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

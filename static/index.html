@@ -981,14 +981,17 @@
         <div class="dropzone" id="dzSap">
           <input type="file" id="fileSap" accept=".csv,.xlsx,.xlsm,.xls,.tsv" multiple />
           <div class="dz-head">
-            <span class="dz-step">Your Books &bull; SAP <span class="info-tip" tabindex="0" data-tip="Upload 1 or more SAP Vendor Line Item exports (e.g. Goa + UP). Duplicate rows, AB clearing, and UK items are cleaned automatically. Skip if using Tally or Dynamics only.">i</span></span>
-            <span class="dz-badge" id="badgeSap">Optional / SAP</span>
+            <span class="dz-step">Your Books &bull; SAP / Tally <span class="info-tip" tabindex="0" data-tip="Upload 1 or more SAP Vendor Line Item exports (e.g. Goa + UP) or a Tally ledger export. Duplicate rows, AB clearing, and UK items are cleaned automatically.">i</span></span>
+            <span class="dz-badge" id="badgeSap">SAP / Tally</span>
           </div>
-          <div class="dz-title">SAP Ledger Export</div>
-          <div class="dz-sub">Select 1 or multiple SAP files. Leave empty if comparing Tally or Dynamics directly with Vendor.</div>
+          <div class="dz-title">SAP or Tally Ledger Export</div>
+          <div class="dz-sub">Select 1 or multiple SAP files, or your Tally ledger. Leave empty if using the Tally / Dynamics slot.</div>
           <div class="dz-file-row hidden" id="rowSap">
             <span class="dz-filename" id="nameSap"></span>
-            <button type="button" class="btn btn-outline btn-sm" onclick="clearFile(event, 'sap')">Clear All</button>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-outline btn-sm" onclick="openMapper(event, 'sap')">Map Columns</button>
+              <button type="button" class="btn btn-outline btn-sm" onclick="clearFile(event, 'sap')">Clear All</button>
+            </div>
           </div>
           <div class="sap-chips hidden" id="sapFileChips"></div>
           <div class="dz-status-msg hidden" id="statusSap"></div>
@@ -1005,7 +1008,10 @@
           <div class="dz-sub">Upload your own Tally ledger (when no SAP) or legacy Dynamics export alongside SAP.</div>
           <div class="dz-file-row hidden" id="rowDyn">
             <span class="dz-filename" id="nameDyn"></span>
-            <button type="button" class="btn btn-outline btn-sm" onclick="clearFile(event, 'dyn')">Clear</button>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-outline btn-sm" onclick="openMapper(event, 'dyn')">Map Columns</button>
+              <button type="button" class="btn btn-outline btn-sm" onclick="clearFile(event, 'dyn')">Clear</button>
+            </div>
           </div>
           <div class="dz-status-msg hidden" id="statusDyn"></div>
         </div>
@@ -1160,11 +1166,11 @@
   <div class="modal-backdrop" id="mapperModal">
     <div class="modal">
       <div class="modal-head">
-        <h2>Vendor Statement Column &amp; Type Mapping</h2>
+        <h2 id="mapperModalTitle">Vendor Statement Column &amp; Type Mapping</h2>
         <button class="btn btn-outline btn-sm" type="button" onclick="closeMapper()">Close</button>
       </div>
       <div class="modal-body">
-        <div class="alert alert-info show" style="margin-bottom:12px;">
+        <div class="alert alert-info show" id="mapperModalSub" style="margin-bottom:12px;">
           Match your Vendor file's columns and voucher types below. You can save this setup as a reusable profile for next month.
         </div>
         <div class="map-grid">
@@ -1262,7 +1268,10 @@
     const state = {
       files: { sap: [], dyn: null, ven: null },
       validity: { sap: null, dyn: true, ven: null },
+      sapOverride: { sheet_name: null, header_row: null, column_map: null, sign_mode: "our_ap", doc_type_overrides: {}, cn_keywords: [] },
+      dynOverride: { sheet_name: null, header_row: null, column_map: null, sign_mode: "our_ap", doc_type_overrides: {}, cn_keywords: [] },
       vendorOverride: { sheet_name: null, header_row: null, column_map: null, sign_mode: "auto", doc_type_overrides: {}, cn_keywords: [] },
+      activeMapperRole: "ven",
       preflight: null,
       lastInspect: null,
       lastResult: null,
@@ -1510,9 +1519,14 @@
           $(m.row).classList.remove("hidden");
           $(m.name).textContent = `${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
           if (k === "ven") {
-            state.vendorOverride = { sheet_name: null, header_row: null, column_map: null, sign_mode: "auto", doc_type_overrides: {} };
+            state.vendorOverride = { sheet_name: null, header_row: null, column_map: null, sign_mode: "auto", doc_type_overrides: {}, cn_keywords: [] };
             state.lastInspect = null;
+          } else if (k === "dyn") {
+            state.dynOverride = { sheet_name: null, header_row: null, column_map: null, sign_mode: "our_ap", doc_type_overrides: {}, cn_keywords: [] };
           }
+        }
+        if (k === "sap") {
+          state.sapOverride = { sheet_name: null, header_row: null, column_map: null, sign_mode: "our_ap", doc_type_overrides: {}, cn_keywords: [] };
         }
         state.preflight = null;
         validateSlot(k);
@@ -1531,8 +1545,12 @@
       if (key === "sap") renderSapChips();
       setSlotState(key, "neutral", m.defBadge, "");
       if (key === "ven") {
-        state.vendorOverride = { sheet_name: null, header_row: null, column_map: null, sign_mode: "auto", doc_type_overrides: {} };
+        state.vendorOverride = { sheet_name: null, header_row: null, column_map: null, sign_mode: "auto", doc_type_overrides: {}, cn_keywords: [] };
         state.lastInspect = null;
+      } else if (key === "sap") {
+        state.sapOverride = { sheet_name: null, header_row: null, column_map: null, sign_mode: "our_ap", doc_type_overrides: {}, cn_keywords: [] };
+      } else if (key === "dyn") {
+        state.dynOverride = { sheet_name: null, header_row: null, column_map: null, sign_mode: "our_ap", doc_type_overrides: {}, cn_keywords: [] };
       }
       if (
         state.validity.sap !== false &&
@@ -1569,6 +1587,18 @@
         exclude_clearing_ab: $("cfgExcludeAb").checked,
         dedupe_sap_duplicates: $("cfgFuzzy").checked,
         dedupe_cross_file_exact: $("cfgFuzzy").checked,
+        sap_sheet_name: state.sapOverride.sheet_name,
+        sap_header_row: state.sapOverride.header_row,
+        sap_column_map: state.sapOverride.column_map,
+        sap_sign_mode: state.sapOverride.sign_mode || "our_ap",
+        sap_doc_type_overrides: state.sapOverride.doc_type_overrides || {},
+        sap_cn_keywords: state.sapOverride.cn_keywords || [],
+        dynamic_sheet_name: state.dynOverride.sheet_name,
+        dynamic_header_row: state.dynOverride.header_row,
+        dynamic_column_map: state.dynOverride.column_map,
+        dynamic_sign_mode: state.dynOverride.sign_mode || "our_ap",
+        dynamic_doc_type_overrides: state.dynOverride.doc_type_overrides || {},
+        dynamic_cn_keywords: state.dynOverride.cn_keywords || [],
         vendor_sheet_name: state.vendorOverride.sheet_name,
         vendor_header_row: state.vendorOverride.header_row,
         vendor_column_map: state.vendorOverride.column_map,
@@ -2380,19 +2410,49 @@
       "Ignore",
     ];
 
-    window.openMapper = async function (event) {
+    function getRoleOverrideKey(role) {
+      if (role === "sap") return "sapOverride";
+      if (role === "dyn" || role === "dynamic") return "dynOverride";
+      return "vendorOverride";
+    }
+
+    function getRoleApiName(role) {
+      if (role === "sap") return "sap";
+      if (role === "dyn" || role === "dynamic") return "dynamic";
+      return "vendor";
+    }
+
+    window.openMapper = async function (event, role = "ven") {
       if (event) event.stopPropagation();
-      if (!state.files.ven) return;
+      const normRole = role === "dynamic" ? "dyn" : (role === "vendor" ? "ven" : role);
+      const hasFile = normRole === "sap" ? state.files.sap.length > 0 : Boolean(state.files[normRole]);
+      if (!hasFile) return;
+
+      state.activeMapperRole = normRole;
+      const ov = state[getRoleOverrideKey(normRole)];
+      const titleMap = {
+        sap: "SAP / Tally Column & Type Mapping",
+        dyn: "Tally / Dynamics Column & Type Mapping",
+        ven: "Vendor Statement Column & Type Mapping",
+      };
+      const subMap = {
+        sap: "Adjust Sheet, Header Row, Column Roles, or Document Types for your SAP / Tally file.",
+        dyn: "Adjust Sheet, Header Row, Column Roles, or Document Types for your Tally / Dynamics file.",
+        ven: "Match your Vendor file's columns and voucher types below. You can save this setup as a reusable profile for next month.",
+      };
+      $("mapperModalTitle").textContent = titleMap[normRole] || titleMap.ven;
+      $("mapperModalSub").textContent = subMap[normRole] || subMap.ven;
       $("profileSaveNote").textContent = "";
-      $("mapCnKeywords").value = (state.vendorOverride.cn_keywords || []).join(", ");
+      $("mapCnKeywords").value = (ov.cn_keywords || []).join(", ");
       $("mapperModal").classList.add("open");
       await fetchVendorInspection(
-        state.vendorOverride.sheet_name,
-        state.vendorOverride.header_row,
-        state.vendorOverride.column_map,
-        state.vendorOverride.sign_mode || "auto",
-        state.vendorOverride.doc_type_overrides || {},
-        state.vendorOverride.cn_keywords || []
+        ov.sheet_name,
+        ov.header_row,
+        ov.column_map,
+        ov.sign_mode || (normRole === "ven" ? "auto" : "our_ap"),
+        ov.doc_type_overrides || {},
+        ov.cn_keywords || [],
+        normRole
       );
     };
 
@@ -2419,7 +2479,7 @@
       const dtOv = collectDocTypeOverrides();
       const cnKws = parseCsvList($("mapCnKeywords").value);
       const colMap = $("colMapSelects").children.length ? collectColMapFromModal() : null;
-      await fetchVendorInspection(sheet, hdr, colMap, signMode, dtOv, cnKws);
+      await fetchVendorInspection(sheet, hdr, colMap, signMode, dtOv, cnKws, state.activeMapperRole || "ven");
     };
 
     function collectDocTypeOverrides() {
@@ -2431,9 +2491,13 @@
       return ov;
     }
 
-    async function fetchVendorInspection(sheet = null, headerRow = null, colMap = null, signMode = "auto", docTypeOverrides = {}, cnKeywords = []) {
+    async function fetchVendorInspection(sheet = null, headerRow = null, colMap = null, signMode = "auto", docTypeOverrides = {}, cnKeywords = [], slotRole = null) {
+      const normRole = slotRole || state.activeMapperRole || "ven";
+      const fileObj = normRole === "sap" ? state.files.sap[0] : state.files[normRole];
+      if (!fileObj) return;
       const fd = new FormData();
-      fd.append("vendor_file", state.files.ven);
+      fd.append("role", getRoleApiName(normRole));
+      fd.append("file", fileObj);
       if (sheet) fd.append("sheet_name", sheet);
       if (headerRow) fd.append("header_row", String(headerRow));
       if (colMap) fd.append("column_map_json", JSON.stringify(colMap));
@@ -2444,8 +2508,9 @@
       if (cnKeywords && cnKeywords.length) {
         fd.append("cn_keywords_json", JSON.stringify(cnKeywords));
       }
+      fd.append("config_json", JSON.stringify(buildConfig()));
 
-      const res = await fetch("/api/inspect-vendor", { method: "POST", body: fd });
+      const res = await fetch("/api/inspect-file", { method: "POST", body: fd });
       const info = await res.json();
       if (!res.ok) {
         showError(info.detail || "Could not inspect vendor file");
@@ -2485,18 +2550,22 @@
       $("docTypeMapRows").innerHTML = dtList.length
         ? dtList
             .map(
-              (d) => `
+              (d) => {
+                const dtName = d.vch_type ?? d.doc_type ?? "";
+                const dtCat = d.category ?? d.detected_category ?? "Invoice";
+                return `
               <tr>
-                <td><strong>${escHtml(d.vch_type)}</strong></td>
+                <td><strong>${escHtml(dtName)}</strong></td>
                 <td class="num">${d.count}</td>
                 <td class="num">${fmtNum(d.total_dr)}</td>
                 <td class="num">${fmtNum(d.total_cr)}</td>
                 <td>
-                  <select class="doc-type-role-sel" data-vtype="${escHtml(d.vch_type)}" style="padding:4px 8px;border:1px solid var(--border-strong);border-radius:6px;font-size:12px;">
-                    ${DOC_TYPE_CATEGORIES.map((c) => `<option value="${escHtml(c)}" ${d.category === c ? "selected" : ""}>${escHtml(c)}</option>`).join("")}
+                  <select class="doc-type-role-sel" data-vtype="${escHtml(dtName)}" style="padding:4px 8px;border:1px solid var(--border-strong);border-radius:6px;font-size:12px;">
+                    ${DOC_TYPE_CATEGORIES.map((c) => `<option value="${escHtml(c)}" ${dtCat === c ? "selected" : ""}>${escHtml(c)}</option>`).join("")}
                   </select>
                 </td>
-              </tr>`
+              </tr>`;
+              }
             )
             .join("")
         : `<tr><td colspan="5" style="text-align:center;color:var(--subtle);">No Document Type column rows found</td></tr>`;
@@ -2547,19 +2616,20 @@
       const origTxt = btn ? btn.textContent : "Apply Mapping & Re-Verify";
       if (btn) { btn.disabled = true; btn.textContent = "Applying & Verifying..."; }
       try {
+        const normRole = state.activeMapperRole || "ven";
         const colMap = collectColMapFromModal();
-        state.vendorOverride = {
+        state[getRoleOverrideKey(normRole)] = {
           sheet_name: $("mapSheet").value || null,
           header_row: Number($("mapHeaderRow").value) || null,
           column_map: colMap,
-          sign_mode: $("mapSignMode").value || "auto",
+          sign_mode: $("mapSignMode").value || (normRole === "ven" ? "auto" : "our_ap"),
           doc_type_overrides: collectDocTypeOverrides(),
           cn_keywords: parseCsvList($("mapCnKeywords").value),
         };
-        const ok = await validateSlot("ven");
+        const ok = await validateSlot(normRole);
         if (ok) {
           closeMapper();
-          showInfo("Vendor mapping verified! Review the Preflight card and click '2. Confirm & Run Reco'.");
+          showInfo("Mapping verified! Review the Pre-Check Summary and click '2. Run Reconciliation'.");
         }
       } catch (err) {
         showError(err?.message || "Failed to apply mapping and re-verify.");
