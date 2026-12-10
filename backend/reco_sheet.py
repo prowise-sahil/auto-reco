@@ -230,6 +230,17 @@ def build_reco_statement(
 
     # Pass 2: Safe fuzzy reference match only on remaining unmatched invoices
     if enable_fuzzy_ref:
+        ven_by_tail: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+        ven_no_tail: list[tuple[int, dict[str, Any]]] = []
+        for idx, vi in enumerate(ven_invoices):
+            if vi["id"] in used_ven_inv or not vi.get("primary_ref_key"):
+                continue
+            v_tail = _trailing_digits(vi.get("primary_ref", "") or vi["primary_ref_key"])
+            if v_tail:
+                ven_by_tail.setdefault(v_tail, []).append((idx, vi))
+            else:
+                ven_no_tail.append((idx, vi))
+
         for oi in our_invoices:
             if oi["id"] in matched_by_our_id:
                 continue
@@ -237,16 +248,19 @@ def build_reco_statement(
             if not rk:
                 continue
             our_tail = _trailing_digits(oi.get("ext_ref", "") or rk)
+            cands = (
+                ven_by_tail.get(our_tail, []) + ven_no_tail
+                if our_tail
+                else [(idx, vi) for idx, vi in enumerate(ven_invoices) if vi["id"] not in used_ven_inv and vi.get("primary_ref_key")]
+            )
+            if our_tail and len(cands) > 1:
+                cands = sorted(cands, key=lambda x: x[0])
             best_v = None
             best_score = 0.0
-            for vi in ven_invoices:
-                if vi["id"] in used_ven_inv or not vi.get("primary_ref_key"):
+            for _, vi in cands:
+                if vi["id"] in used_ven_inv:
                     continue
                 vrk = vi["primary_ref_key"]
-                ven_tail = _trailing_digits(vi.get("primary_ref", "") or vrk)
-                # Prevent serial-number collisions like STBS/2025-26/038 vs STBS/2025-26/078
-                if our_tail and ven_tail and our_tail != ven_tail:
-                    continue
                 sc = fuzz.ratio(rk, vrk)
                 if sc >= 88 and sc > best_score:
                     best_score = sc
@@ -561,6 +575,12 @@ def build_reco_statement(
                 cr["offset"] = round(cr["offset"] + off_amt, 2)
 
     # 2. Link Unreferenced Vendor TDS Journal on Payment row to matching Invoice Diff
+    inv_by_rem_int: dict[int, list[int]] = {}
+    for i_idx, ir in enumerate(rows):
+        if ir["voucher_type"] == "Invoice":
+            rem_i = round(ir["diff_net"] + ir["offset"], 2)
+            inv_by_rem_int.setdefault(int(round(rem_i)), []).append(i_idx)
+
     for p_idx, pr in enumerate(rows):
         if pr["voucher_type"] != "Payment":
             continue
@@ -570,9 +590,14 @@ def build_reco_statement(
         rem_p = round(pr["diff_net"] + pr["offset"], 2)  # +4400.00
         if abs(rem_p + jv_tds) <= 0.05 and rem_p != 0:
             # Find an Invoice row whose remaining diff_net equals -rem_p (e.g. -4400.00)
-            for i_idx, ir in enumerate(rows):
-                if ir["voucher_type"] != "Invoice":
-                    continue
+            tgt_int = int(round(-rem_p))
+            cands_i: list[int] = []
+            for b in (tgt_int - 1, tgt_int, tgt_int + 1):
+                cands_i.extend(inv_by_rem_int.get(b, ()))
+            if len(cands_i) > 1:
+                cands_i.sort()
+            for i_idx in cands_i:
+                ir = rows[i_idx]
                 rem_i = round(ir["diff_net"] + ir["offset"], 2)
                 if abs(rem_i + rem_p) <= 0.05:
                     ir["offset"] = round(ir["offset"] - rem_i, 2)
@@ -585,14 +610,25 @@ def build_reco_statement(
         for idx, r in enumerate(rows)
         if 0.005 < abs(r["diff_net"] + r["offset"]) <= roundoff_tolerance
     ]
+    small_by_paise: dict[int, list[int]] = {}
+    for idx in small_indices:
+        d_val = round(rows[idx]["diff_net"] + rows[idx]["offset"], 2)
+        small_by_paise.setdefault(int(round(d_val * 100)), []).append(idx)
+
     used_small: set[int] = set()
     for i in small_indices:
         if i in used_small:
             continue
         di = round(rows[i]["diff_net"] + rows[i]["offset"], 2)
-        for j in small_indices:
-            if j <= i or j in used_small:
-                continue
+        tgt_p = int(round(-di * 100))
+        cands_j: list[int] = []
+        for b in (tgt_p - 1, tgt_p, tgt_p + 1):
+            for j in small_by_paise.get(b, ()):
+                if j > i and j not in used_small:
+                    cands_j.append(j)
+        if len(cands_j) > 1:
+            cands_j.sort()
+        for j in cands_j:
             dj = round(rows[j]["diff_net"] + rows[j]["offset"], 2)
             if abs(di + dj) <= 0.01:
                 rows[i]["offset"] = round(rows[i]["offset"] - di, 2)

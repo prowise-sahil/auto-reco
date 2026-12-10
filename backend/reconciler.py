@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from functools import lru_cache
 import itertools
 import re
 from typing import Any
@@ -12,12 +13,20 @@ from rapidfuzz import fuzz
 from .utils import normalize_ref_key, parse_single_date
 
 
-def _days_between(d1: str, d2: str) -> int | None:
-    dt1 = parse_single_date(d1)
-    dt2 = parse_single_date(d2)
-    if not dt1 or not dt2:
+@lru_cache(maxsize=16384)
+def _date_ordinal(d: str) -> int | None:
+    if not d:
         return None
-    return abs((dt1 - dt2).days)
+    dt_obj = parse_single_date(d)
+    return dt_obj.toordinal() if dt_obj else None
+
+
+def _days_between(d1: str, d2: str) -> int | None:
+    o1 = _date_ordinal(d1)
+    o2 = _date_ordinal(d2)
+    if o1 is None or o2 is None:
+        return None
+    return abs(o1 - o2)
 
 
 def _format_doc_list(items: list[dict[str, Any]], is_our: bool) -> str:
@@ -108,7 +117,72 @@ def _find_subset_match(
 ) -> list[dict[str, Any]] | None:
     """Find a small subset of candidates (size 2..max_size) summing to target."""
     pool = candidates[:20]  # cap search space for speed
-    for k in range(2, min(max_size, len(pool)) + 1):
+    n = len(pool)
+    if n < 2:
+        return None
+
+    amts = [c["net_amount"] for c in pool]
+    pos_sum = sum(a for a in amts if a > 0)
+    neg_sum = sum(a for a in amts if a < 0)
+    if target > pos_sum + tolerance or target < neg_sum - tolerance:
+        return None
+
+    tol_p = int(round(tolerance * 100)) + 1
+    by_paise: dict[int, list[int]] = {}
+    for idx, a in enumerate(amts):
+        by_paise.setdefault(int(round(a * 100)), []).append(idx)
+
+    # k = 2
+    for i in range(n - 1):
+        rem = target - amts[i]
+        tgt_p = int(round(rem * 100))
+        best_j = n
+        for b in range(tgt_p - tol_p, tgt_p + tol_p + 1):
+            for j in by_paise.get(b, ()):
+                if j > i and j < best_j and abs(amts[i] + amts[j] - target) <= tolerance:
+                    best_j = j
+                    break
+        if best_j < n:
+            return [pool[i], pool[best_j]]
+
+    # k = 3
+    if max_size >= 3 and n >= 3:
+        for i in range(n - 2):
+            ai = amts[i]
+            for j in range(i + 1, n - 1):
+                s2 = ai + amts[j]
+                tgt_p = int(round((target - s2) * 100))
+                best_m = n
+                for b in range(tgt_p - tol_p, tgt_p + tol_p + 1):
+                    for m in by_paise.get(b, ()):
+                        if m > j and m < best_m and abs(s2 + amts[m] - target) <= tolerance:
+                            best_m = m
+                            break
+                if best_m < n:
+                    return [pool[i], pool[j], pool[best_m]]
+
+    # k = 4 (meet-in-the-middle preserving exact lexicographical combination order)
+    if max_size >= 4 and n >= 4:
+        pair_by_paise: dict[int, list[tuple[int, int]]] = {}
+        for c in range(2, n - 1):
+            ac = amts[c]
+            for d in range(c + 1, n):
+                pair_by_paise.setdefault(int(round((ac + amts[d]) * 100)), []).append((c, d))
+        for a in range(n - 3):
+            aa = amts[a]
+            for b in range(a + 1, n - 2):
+                s2 = aa + amts[b]
+                tgt_p = int(round((target - s2) * 100))
+                best_cd: tuple[int, int] | None = None
+                for bucket in range(tgt_p - tol_p, tgt_p + tol_p + 1):
+                    for c, d in pair_by_paise.get(bucket, ()):
+                        if c > b and (best_cd is None or (c, d) < best_cd):
+                            if abs(s2 + amts[c] + amts[d] - target) <= tolerance:
+                                best_cd = (c, d)
+                if best_cd is not None:
+                    return [pool[a], pool[b], pool[best_cd[0]], pool[best_cd[1]]]
+
+    for k in range(5, min(max_size, n) + 1):
         for combo in itertools.combinations(pool, k):
             s = sum(c["net_amount"] for c in combo)
             if abs(s - target) <= tolerance:
@@ -262,17 +336,30 @@ def reconcile_ledgers(
 
         rem_our_inv = [o for o in our_invoices if o["id"] not in used_our and o.get("ext_ref_key")]
         rem_ven_inv = [v for v in ven_invoices if v["id"] not in used_ven and v.get("primary_ref_key")]
+        ven_by_tail: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+        ven_no_tail: list[tuple[int, dict[str, Any]]] = []
+        for idx, v in enumerate(rem_ven_inv):
+            v_tail = _trailing_digits(v.get("primary_ref", "") or v["primary_ref_key"])
+            if v_tail:
+                ven_by_tail.setdefault(v_tail, []).append((idx, v))
+            else:
+                ven_no_tail.append((idx, v))
+
         for o in rem_our_inv:
             if o["id"] in used_our:
                 continue
             our_tail = _trailing_digits(o.get("ext_ref", "") or o["ext_ref_key"])
+            cands = (
+                ven_by_tail.get(our_tail, []) + ven_no_tail
+                if our_tail
+                else list(enumerate(rem_ven_inv))
+            )
+            if our_tail and len(cands) > 1:
+                cands = sorted(cands, key=lambda x: x[0])
             best_v = None
             best_score = 0.0
-            for v in rem_ven_inv:
+            for _, v in cands:
                 if v["id"] in used_ven:
-                    continue
-                ven_tail = _trailing_digits(v.get("primary_ref", "") or v["primary_ref_key"])
-                if our_tail and ven_tail and our_tail != ven_tail:
                     continue
                 score = fuzz.ratio(o["ext_ref_key"], v["primary_ref_key"])
                 if score >= 88:
@@ -286,21 +373,28 @@ def reconcile_ledgers(
     # PASS 1C: Attach remaining unlinked Vendor TDS Journals by exact TDS diff!
     # ------------------------------------------------------------------
     rem_tds_journals = [tj for tj in ven_tds_journals if tj["id"] not in used_ven]
+    tds_by_int: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    for idx, tj in enumerate(rem_tds_journals):
+        tds_by_int.setdefault(int(round(tj["net_amount"])), []).append((idx, tj))
+
     for grp in invoice_groups:
         if grp["diff"] > 0.01 and rem_tds_journals:
             # Our net is less negative than Vendor net because Vendor hasn't subtracted TDS
             needed_tds = round(grp["diff"], 2)
             cand_idx = None
             best_days = 9999
-            for idx, tj in enumerate(rem_tds_journals):
-                if tj["id"] in used_ven:
-                    continue
-                if abs(tj["net_amount"] - needed_tds) <= roundoff_tolerance:
-                    d_gap = _days_between(grp["ven_date"], tj["date"])
-                    gap = d_gap if d_gap is not None else 999
-                    if gap <= 60 and gap < best_days:
-                        best_days = gap
-                        cand_idx = idx
+            lo_b = int(round(needed_tds - roundoff_tolerance)) - 1
+            hi_b = int(round(needed_tds + roundoff_tolerance)) + 1
+            for b in range(lo_b, hi_b + 1):
+                for idx, tj in tds_by_int.get(b, ()):
+                    if tj["id"] in used_ven:
+                        continue
+                    if abs(tj["net_amount"] - needed_tds) <= roundoff_tolerance:
+                        d_gap = _days_between(grp["ven_date"], tj["date"])
+                        gap = d_gap if d_gap is not None else 999
+                        if gap <= 60 and (gap < best_days or (gap == best_days and (cand_idx is None or idx < cand_idx))):
+                            best_days = gap
+                            cand_idx = idx
             if cand_idx is not None:
                 tj = rem_tds_journals[cand_idx]
                 used_ven.add(tj["id"])
@@ -401,20 +495,27 @@ def reconcile_ledgers(
     # ------------------------------------------------------------------
     rem_our_inv2 = [o for o in our_invoices if o["id"] not in used_our]
     rem_ven_inv2 = [v for v in ven_invoices if v["id"] not in used_ven]
+    ven_inv2_by_paise: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    for idx, v in enumerate(rem_ven_inv2):
+        v_tds_sum = sum(x["net_amount"] for x in linked_tds_by_inv_id.get(v["id"], []))
+        v_eff_net = round(v["net_amount"] + v_tds_sum, 2)
+        ven_inv2_by_paise.setdefault(int(round(v_eff_net * 100)), []).append((idx, v))
+
     for o in rem_our_inv2:
         if o["id"] in used_our:
             continue
         best_v = None
+        best_idx = 10**9
         best_gap = 9999
-        for v in rem_ven_inv2:
-            if v["id"] in used_ven:
-                continue
-            v_tds_sum = sum(x["net_amount"] for x in linked_tds_by_inv_id.get(v["id"], []))
-            v_eff_net = round(v["net_amount"] + v_tds_sum, 2)
-            if abs(o["net_amount"] - v_eff_net) <= 0.01:
+        tgt = int(round(o["net_amount"] * 100))
+        for b in (tgt - 1, tgt, tgt + 1):
+            for idx, v in ven_inv2_by_paise.get(b, ()):
+                if v["id"] in used_ven:
+                    continue
                 gap = _days_between(o["doc_date"], v["date"])
-                if gap is not None and gap <= 10 and gap < best_gap:
+                if gap is not None and gap <= 10 and (gap < best_gap or (gap == best_gap and idx < best_idx)):
                     best_gap = gap
+                    best_idx = idx
                     best_v = v
         if best_v is not None:
             _consume_invoice_match([o], [best_v], "Invoice Amount & Date Match")
@@ -434,13 +535,20 @@ def reconcile_ledgers(
     ]
 
     # Pass 2A: 1-to-1 Exact Amount within date tolerance (closest date first)
+    ven_pays_by_paise: dict[int, list[dict[str, Any]]] = {}
+    for v in ven_pays:
+        ven_pays_by_paise.setdefault(int(round(v["net_amount"] * 100)), []).append(v)
+
     exact_pairs: list[tuple[int, float, dict[str, Any], dict[str, Any]]] = []
     for o in our_pays:
-        for v in ven_pays:
-            if abs(o["net_amount"] - v["net_amount"]) <= 0.01:
-                d_gap = _days_between(o["doc_date"] or o["posting_date"], v["date"])
-                if d_gap is None or d_gap <= payment_date_tolerance_days:
-                    exact_pairs.append((d_gap if d_gap is not None else 999, abs(o["net_amount"]), o, v))
+        tgt = int(round(o["net_amount"] * 100))
+        o_dt = o["doc_date"] or o["posting_date"]
+        for b in (tgt - 1, tgt, tgt + 1):
+            for v in ven_pays_by_paise.get(b, ()):
+                if abs(o["net_amount"] - v["net_amount"]) <= 0.01:
+                    d_gap = _days_between(o_dt, v["date"])
+                    if d_gap is None or d_gap <= payment_date_tolerance_days:
+                        exact_pairs.append((d_gap if d_gap is not None else 999, abs(o["net_amount"]), o, v))
     exact_pairs.sort(key=lambda t: (t[0], t[2]["doc_date"], t[3]["date"]))
 
     for d_gap, _, o, v in exact_pairs:
@@ -471,11 +579,21 @@ def reconcile_ledgers(
         if o.get("clearing_doc"):
             batch_buckets.setdefault(f"CLR:{o['clearing_doc']}", []).append(o)
 
+    rem_ven_pays_by_paise: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    for idx, v in enumerate(rem_ven_pays):
+        rem_ven_pays_by_paise.setdefault(int(round(v["net_amount"] * 100)), []).append((idx, v))
+
     for b_key, b_items in batch_buckets.items():
         if len(b_items) < 2 or any(x["id"] in used_our for x in b_items):
             continue
         b_sum = round(sum(x["net_amount"] for x in b_items), 2)
-        for v in rem_ven_pays:
+        tgt = int(round(b_sum * 100))
+        cands_2b: list[tuple[int, dict[str, Any]]] = []
+        for b in (tgt - 1, tgt, tgt + 1):
+            cands_2b.extend(rem_ven_pays_by_paise.get(b, ()))
+        if len(cands_2b) > 1:
+            cands_2b.sort(key=lambda x: x[0])
+        for _, v in cands_2b:
             if v["id"] in used_ven:
                 continue
             if abs(b_sum - v["net_amount"]) <= 0.01:
@@ -501,11 +619,22 @@ def reconcile_ledgers(
     # Pass 2C: Payment Net-of-TDS / WHT Match (e.g. 305,030 - 30,503 WHT = 274,527)
     rem_our_pays = [o for o in our_pays if o["id"] not in used_our and o.get("tds_amount", 0.0) > 0]
     rem_ven_pays = [v for v in ven_pays if v["id"] not in used_ven]
+    ven_pays_by_int: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    for idx, v in enumerate(rem_ven_pays):
+        ven_pays_by_int.setdefault(int(round(v["net_amount"])), []).append((idx, v))
+
     for o in rem_our_pays:
         if o["id"] in used_our:
             continue
         net_after_wht = round(o["net_amount"] - o["tds_amount"], 2)
-        for v in rem_ven_pays:
+        lo_b = int(round(net_after_wht - roundoff_tolerance)) - 1
+        hi_b = int(round(net_after_wht + roundoff_tolerance)) + 1
+        cands_2c: list[tuple[int, dict[str, Any]]] = []
+        for b in range(lo_b, hi_b + 1):
+            cands_2c.extend(ven_pays_by_int.get(b, ()))
+        if len(cands_2c) > 1:
+            cands_2c.sort(key=lambda x: x[0])
+        for _, v in cands_2c:
             if v["id"] in used_ven:
                 continue
             if abs(net_after_wht - v["net_amount"]) <= roundoff_tolerance:
@@ -529,21 +658,47 @@ def reconcile_ledgers(
     # Pass 2D: Bank Round-Off / Minor Tolerance Payment Match (e.g. 37.00 vs 36.64 + 0.36 Round Off)
     rem_our_pays = [o for o in our_pays if o["id"] not in used_our]
     rem_ven_pays = [v for v in ven_pays if v["id"] not in used_ven]
+    ven_2d_by_int: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    ven_2d_by_bank: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    for idx, v in enumerate(rem_ven_pays):
+        ven_2d_by_int.setdefault(int(round(v["net_amount"])), []).append((idx, v))
+        ven_2d_by_bank.setdefault(int(round(v.get("bank_amount", v["net_amount"]))), []).append((idx, v))
+
     for o in rem_our_pays:
         if o["id"] in used_our:
             continue
-        for v in rem_ven_pays:
+        amt = o["net_amount"]
+        lo_b = int(round(amt - roundoff_tolerance)) - 1
+        hi_b = int(round(amt + roundoff_tolerance)) + 1
+        seen_idx: set[int] = set()
+        cands_2d: list[tuple[int, dict[str, Any]]] = []
+        for b in range(lo_b, hi_b + 1):
+            for idx, v in ven_2d_by_int.get(b, ()):
+                if idx not in seen_idx:
+                    seen_idx.add(idx)
+                    cands_2d.append((idx, v))
+        b_amt = int(round(amt))
+        for b in (b_amt - 1, b_amt, b_amt + 1):
+            for idx, v in ven_2d_by_bank.get(b, ()):
+                if idx not in seen_idx:
+                    seen_idx.add(idx)
+                    cands_2d.append((idx, v))
+        if len(cands_2d) > 1:
+            cands_2d.sort(key=lambda x: x[0])
+
+        o_dt = o["doc_date"] or o["posting_date"]
+        for _, v in cands_2d:
             if v["id"] in used_ven:
                 continue
-            d_gap = _days_between(o["doc_date"] or o["posting_date"], v["date"])
+            d_gap = _days_between(o_dt, v["date"])
             if d_gap is not None and d_gap > payment_date_tolerance_days:
                 continue
-            bank_match = abs(o["net_amount"] - v.get("bank_amount", v["net_amount"])) <= 0.05
-            tol_match = abs(o["net_amount"] - v["net_amount"]) <= roundoff_tolerance
+            bank_match = abs(amt - v.get("bank_amount", amt)) <= 0.05
+            tol_match = abs(amt - v["net_amount"]) <= roundoff_tolerance
             if bank_match or tol_match:
                 used_our.add(o["id"])
                 used_ven.add(v["id"])
-                diff_val = round(o["net_amount"] - v["net_amount"], 2)
+                diff_val = round(amt - v["net_amount"], 2)
                 groups.append(
                     _make_group(
                         next_id(),
@@ -560,15 +715,19 @@ def reconcile_ledgers(
     # Pass 2E: Date-window subset-sum match (multiple split payments = 1 payment)
     rem_our_pays = [o for o in our_pays if o["id"] not in used_our]
     rem_ven_pays = [v for v in ven_pays if v["id"] not in used_ven]
+    our_pay_ords = [_date_ordinal(o["doc_date"] or o["posting_date"]) for o in rem_our_pays]
     for v in rem_ven_pays:
         if v["id"] in used_ven:
             continue
+        v_ord = _date_ordinal(v["date"])
         near_our = [
             o
-            for o in rem_our_pays
+            for o, o_ord in zip(rem_our_pays, our_pay_ords)
             if o["id"] not in used_our
-            and (_days_between(o["doc_date"] or o["posting_date"], v["date"]) or 0) <= payment_date_tolerance_days
+            and (0 if (o_ord is None or v_ord is None) else abs(o_ord - v_ord)) <= payment_date_tolerance_days
         ]
+        if len(near_our) < 2:
+            continue
         subset = _find_subset_match(v["net_amount"], near_our, max_size=4, tolerance=0.05)
         if subset:
             for x in subset:
@@ -630,12 +789,24 @@ def reconcile_ledgers(
                 )
             elif len(pool) > 2:
                 # Check smaller subsets of size 2..4 inside same source
+                pos_pool = [x for x in pool if x["net_amount"] > 0]
+                pos_by_paise: dict[int, list[dict[str, Any]]] = {}
+                for p in pos_pool:
+                    pos_by_paise.setdefault(int(round(p["net_amount"] * 100)), []).append(p)
+
                 for neg in [x for x in pool if x["net_amount"] < 0]:
                     if neg["id"] in used_our:
                         continue
-                    pos_cands = [x for x in pool if x["id"] not in used_our and x["net_amount"] > 0]
                     # 1-to-1 exact opposite
-                    hit_pos = next((p for p in pos_cands if abs(p["net_amount"] + neg["net_amount"]) <= 0.01), None)
+                    tgt_p = int(round(-neg["net_amount"] * 100))
+                    hit_pos = None
+                    for b in (tgt_p - 1, tgt_p, tgt_p + 1):
+                        hit_pos = next(
+                            (p for p in pos_by_paise.get(b, ()) if p["id"] not in used_our and abs(p["net_amount"] + neg["net_amount"]) <= 0.01),
+                            None,
+                        )
+                        if hit_pos:
+                            break
                     if hit_pos:
                         used_our.add(neg["id"])
                         used_our.add(hit_pos["id"])
@@ -650,6 +821,7 @@ def reconcile_ledgers(
                             )
                         )
                         continue
+                    pos_cands = [x for x in pos_pool if x["id"] not in used_our]
                     sub = _find_subset_match(-neg["net_amount"], pos_cands, max_size=4, tolerance=0.05)
                     if sub:
                         used_our.add(neg["id"])
@@ -668,18 +840,19 @@ def reconcile_ledgers(
 
         # 3C: Vendor internal reversals netting to 0
         rem_ven_all = [v for v in ven_in_period if v["id"] not in used_ven]
+        ven_pos_by_ref: dict[str, list[dict[str, Any]]] = {}
+        for p in rem_ven_all:
+            if p["net_amount"] > 0 and p.get("primary_ref_key"):
+                ven_pos_by_ref.setdefault(p["primary_ref_key"], []).append(p)
         for neg in [x for x in rem_ven_all if x["net_amount"] < 0]:
-            if neg["id"] in used_ven:
+            if neg["id"] in used_ven or not neg.get("primary_ref_key"):
                 continue
             hit_pos = next(
                 (
                     p
-                    for p in rem_ven_all
+                    for p in ven_pos_by_ref.get(neg["primary_ref_key"], ())
                     if p["id"] not in used_ven
-                    and p["net_amount"] > 0
                     and abs(p["net_amount"] + neg["net_amount"]) <= 0.01
-                    and p.get("primary_ref_key")
-                    and p.get("primary_ref_key") == neg.get("primary_ref_key")
                 ),
                 None,
             )

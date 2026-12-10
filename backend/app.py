@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import uuid
@@ -49,24 +50,26 @@ app.add_middleware(
 )
 
 # In-memory bounded cache of generated Excel & Reco CSV exports (max 25 reports)
-_REPORT_CACHE: OrderedDict[str, tuple[str, bytes, str, bytes]] = OrderedDict()
+_REPORT_CACHE: OrderedDict[str, list[Any]] = OrderedDict()
 _REPORT_CONTEXT: OrderedDict[str, dict[str, Any]] = OrderedDict()
+# Bounded cache of recently parsed input bundles (max 6) so /api/reconcile reuses /api/preflight work
+_PARSED_BUNDLE_CACHE: OrderedDict[str, tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any], dict[str, Any]]] = OrderedDict()
 
 
 def _store_report(
     filename_base: str,
-    xlsx_bytes: bytes,
-    csv_bytes: bytes,
+    xlsx_bytes: bytes | None,
+    csv_bytes: bytes | None,
     context: dict[str, Any] | None = None,
 ) -> str:
     report_id = uuid.uuid4().hex[:12]
     safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", filename_base).strip("_") or "vendor"
-    _REPORT_CACHE[report_id] = (
+    _REPORT_CACHE[report_id] = [
         f"Vendor_Reco_{safe_name}.xlsx",
         xlsx_bytes,
         f"Vendor_Reco_{safe_name}.csv",
         csv_bytes,
-    )
+    ]
     if context is not None:
         _REPORT_CONTEXT[report_id] = {**context, "filename_base": safe_name}
     while len(_REPORT_CACHE) > 25:
@@ -97,6 +100,58 @@ async def _read_upload_items(files: list[UploadFile], label: str) -> list[tuple[
     return items
 
 
+def _bundle_cache_key(
+    sap_items: list[tuple[bytes, str]],
+    dyn_bytes_name: tuple[bytes, str] | None,
+    ven_bytes_name: tuple[bytes, str],
+    cfg: dict[str, Any],
+) -> str:
+    h = hashlib.sha256()
+    for b, name in sap_items:
+        h.update(name.encode("utf-8", errors="ignore"))
+        h.update(b)
+    h.update(b"|DYN|")
+    if dyn_bytes_name is not None:
+        h.update(dyn_bytes_name[1].encode("utf-8", errors="ignore"))
+        h.update(dyn_bytes_name[0])
+    h.update(b"|VEN|")
+    h.update(ven_bytes_name[1].encode("utf-8", errors="ignore"))
+    h.update(ven_bytes_name[0])
+    h.update(b"|CFG|")
+    parse_cfg = {
+        k: cfg.get(k)
+        for k in (
+            "sap_sheet_name",
+            "exclude_doc_types",
+            "exclude_filter_col",
+            "exclude_filter_values",
+            "exclude_clearing_ab",
+            "dedupe_sap_duplicates",
+            "sap_header_row",
+            "sap_column_map",
+            "sap_doc_type_overrides",
+            "sap_sign_mode",
+            "sap_cn_keywords",
+            "dynamic_sheet_name",
+            "dynamic_tds_col",
+            "dynamic_header_row",
+            "dynamic_column_map",
+            "dynamic_doc_type_overrides",
+            "dynamic_sign_mode",
+            "dynamic_cn_keywords",
+            "dedupe_cross_file_exact",
+            "vendor_sheet_name",
+            "vendor_header_row",
+            "vendor_column_map",
+            "vendor_sign_mode",
+            "vendor_doc_type_overrides",
+            "vendor_cn_keywords",
+        )
+    }
+    h.update(json.dumps(parse_cfg, sort_keys=True, default=str).encode("utf-8"))
+    return h.hexdigest()
+
+
 async def _parse_inputs_bundle(
     sap_items: list[tuple[bytes, str]],
     dyn_bytes_name: tuple[bytes, str] | None,
@@ -105,6 +160,12 @@ async def _parse_inputs_bundle(
     strict_vendor: bool = True,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any], dict[str, Any]]:
     """Shared parser orchestration for both /api/preflight and /api/reconcile."""
+    ckey = _bundle_cache_key(sap_items, dyn_bytes_name, ven_bytes_name, cfg)
+    cached = _PARSED_BUNDLE_CACHE.get(ckey)
+    if cached is not None:
+        _PARSED_BUNDLE_CACHE.move_to_end(ckey)
+        return cached
+
     sap_parsed = (
         parse_sap_files(
             sap_items,
@@ -162,7 +223,12 @@ async def _parse_inputs_bundle(
         doc_type_overrides=cfg.get("vendor_doc_type_overrides"),
         cn_keywords=cfg.get("vendor_cn_keywords"),
     )
-    return sap_parsed, dyn_parsed, combined, vendor_parsed
+    bundle = (sap_parsed, dyn_parsed, combined, vendor_parsed)
+    if not vendor_parsed.get("validation_errors"):
+        _PARSED_BUNDLE_CACHE[ckey] = bundle
+        while len(_PARSED_BUNDLE_CACHE) > 6:
+            _PARSED_BUNDLE_CACHE.popitem(last=False)
+    return bundle
 
 
 @app.api_route("/api/health", methods=["GET", "HEAD"])
@@ -629,8 +695,6 @@ async def run_reconciliation(
             vendor_label=cfg.get("vendor_label"),
         )
 
-        xlsx_bytes = export_reconciliation_excel(combined, vendor_parsed, reco, reco_sheet=reco_sheet)
-        csv_bytes = export_reco_statement_csv(reco_sheet)
         vendor_label = (
             vendor_parsed["metadata"].get("vendor_name")
             or (combined["summary"]["vendor_names"][0] if combined["summary"]["vendor_names"] else "")
@@ -638,8 +702,8 @@ async def run_reconciliation(
         )
         report_id = _store_report(
             vendor_label,
-            xlsx_bytes,
-            csv_bytes,
+            None,
+            None,
             context={
                 "combined": combined,
                 "vendor_parsed": vendor_parsed,
@@ -723,20 +787,13 @@ def adjust_reco_credit_notes(report_id: str, payload: dict[str, Any]) -> dict[st
             roundoff_tolerance=ctx.get("roundoff_tolerance", 5.0),
         )
         ctx["reco_sheet"] = updated_sheet
-        xlsx_bytes = export_reconciliation_excel(
-            ctx["combined"],
-            ctx["vendor_parsed"],
-            ctx["reco"],
-            reco_sheet=updated_sheet,
-        )
-        csv_bytes = export_reco_statement_csv(updated_sheet)
         safe_name = ctx.get("filename_base") or "vendor"
-        _REPORT_CACHE[report_id] = (
+        _REPORT_CACHE[report_id] = [
             f"Vendor_Reco_{safe_name}.xlsx",
-            xlsx_bytes,
+            None,
             f"Vendor_Reco_{safe_name}.csv",
-            csv_bytes,
-        )
+            None,
+        ]
         return {"report_id": report_id, "reco_sheet": updated_sheet}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -746,7 +803,19 @@ def adjust_reco_credit_notes(report_id: str, payload: dict[str, Any]) -> dict[st
 def download_excel_report(report_id: str) -> Response:
     if report_id not in _REPORT_CACHE:
         raise HTTPException(status_code=404, detail="Report expired or not found. Please run reconciliation again.")
-    filename, xlsx_data, _, _ = _REPORT_CACHE[report_id]
+    entry = _REPORT_CACHE[report_id]
+    filename, xlsx_data = entry[0], entry[1]
+    if xlsx_data is None:
+        ctx = _REPORT_CONTEXT.get(report_id)
+        if not ctx:
+            raise HTTPException(status_code=404, detail="Report context expired. Please run reconciliation again.")
+        xlsx_data = export_reconciliation_excel(
+            ctx["combined"],
+            ctx["vendor_parsed"],
+            ctx["reco"],
+            reco_sheet=ctx["reco_sheet"],
+        )
+        entry[1] = xlsx_data
     return Response(
         content=xlsx_data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -758,7 +827,14 @@ def download_excel_report(report_id: str) -> Response:
 def download_reco_csv(report_id: str) -> Response:
     if report_id not in _REPORT_CACHE:
         raise HTTPException(status_code=404, detail="Report expired or not found. Please run reconciliation again.")
-    _, _, csv_name, csv_data = _REPORT_CACHE[report_id]
+    entry = _REPORT_CACHE[report_id]
+    csv_name, csv_data = entry[2], entry[3]
+    if csv_data is None:
+        ctx = _REPORT_CONTEXT.get(report_id)
+        if not ctx:
+            raise HTTPException(status_code=404, detail="Report context expired. Please run reconciliation again.")
+        csv_data = export_reco_statement_csv(ctx["reco_sheet"])
+        entry[3] = csv_data
     return Response(
         content=csv_data,
         media_type="text/csv; charset=utf-8",

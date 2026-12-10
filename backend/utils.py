@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+from functools import lru_cache
 import io
 import re
+import zipfile
 from typing import Any
 
 import openpyxl
@@ -121,22 +123,21 @@ _DATE_FORMATS_MDY = (
 )
 
 
-def parse_single_date(val: Any, prefer_mdy: bool = False) -> dt.date | None:
-    """Parse a cell value into a datetime.date, or None if invalid/empty."""
-    if val is None:
-        return None
-    if isinstance(val, dt.datetime):
-        return val.date()
-    if isinstance(val, dt.date):
-        return val
-
-    s = str(val).strip()
+@lru_cache(maxsize=16384)
+def _parse_date_str(s: str, prefer_mdy: bool) -> dt.date | None:
     if not s or s.lower() in {"nan", "nat", "none", "-"}:
         return None
 
     # Strip time component if present (e.g. "2025-08-31 00:00:00")
     if " " in s and re.match(r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}", s):
         s = s.split(" ")[0]
+
+    # Fast path for ISO YYYY-MM-DD
+    if len(s) == 10 and s[4] == "-" and s[7] == "-":
+        try:
+            return dt.date.fromisoformat(s)
+        except ValueError:
+            pass
 
     # Excel numeric serial date fallback
     if re.match(r"^\d{5}(\.\d+)?$", s):
@@ -151,6 +152,18 @@ def parse_single_date(val: Any, prefer_mdy: bool = False) -> dt.date | None:
         except ValueError:
             continue
     return None
+
+
+def parse_single_date(val: Any, prefer_mdy: bool = False) -> dt.date | None:
+    """Parse a cell value into a datetime.date, or None if invalid/empty."""
+    if val is None:
+        return None
+    if isinstance(val, dt.datetime):
+        return val.date()
+    if isinstance(val, dt.date):
+        return val
+
+    return _parse_date_str(str(val).strip(), prefer_mdy)
 
 
 def parse_date_column(raw_values: list[Any]) -> list[dt.date | None]:
@@ -256,9 +269,205 @@ def _load_html_table_grid(file_bytes: bytes) -> list[list[str]]:
     return grid
 
 
+def _col_letters_to_idx(ref: str) -> int:
+    col = 0
+    for ch in ref:
+        if "A" <= ch <= "Z":
+            col = col * 26 + (ord(ch) - 64)
+        elif "a" <= ch <= "z":
+            col = col * 26 + (ord(ch) - 96)
+        else:
+            break
+    return col - 1
+
+
+def _is_excel_date_fmt(fmt_code: str) -> bool:
+    if not fmt_code:
+        return False
+    # Strip quoted strings, bracketed colors/locales, and escaped chars
+    cleaned = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', "", fmt_code).lower()
+    return any(ch in cleaned for ch in ("y", "d")) and not any(ch in cleaned for ch in ("0", "#"))
+
+
+def _load_xlsx_grid_fast(
+    file_bytes: bytes, sheet_name: str | None = None
+) -> tuple[list[list[str]], list[str], str]:
+    from lxml import etree
+
+    _STD_DATE_FMTS = {14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47}
+    with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+        names_set = set(zf.namelist())
+        if "xl/workbook.xml" not in names_set:
+            raise ValueError("Missing xl/workbook.xml")
+
+        # 1. Resolve sheet names -> target paths
+        wb_root = etree.fromstring(zf.read("xl/workbook.xml"))
+        rels_map: dict[str, str] = {}
+        if "xl/_rels/workbook.xml.rels" in names_set:
+            rels_root = etree.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            for rel in rels_root:
+                rid = rel.attrib.get("Id", "")
+                tgt = rel.attrib.get("Target", "")
+                if rid and tgt:
+                    tgt_clean = tgt.lstrip("/")
+                    if not tgt_clean.startswith("xl/"):
+                        tgt_clean = "xl/" + tgt_clean
+                    rels_map[rid] = tgt_clean
+
+        sheet_entries: list[tuple[str, str]] = []
+        for s_el in wb_root.xpath(".//*[local-name()='sheet']"):
+            sname = s_el.attrib.get("name", "")
+            rid = ""
+            for k, v in s_el.attrib.items():
+                if k.endswith("}id") or k == "r:id":
+                    rid = v
+                    break
+            target = rels_map.get(rid, "")
+            if sname and target in names_set:
+                sheet_entries.append((sname, target))
+
+        sheet_names = [s for s, _ in sheet_entries]
+        if not sheet_names:
+            return [], [], ""
+
+        # 2. Shared strings
+        shared_strings: list[str] = []
+        if "xl/sharedStrings.xml" in names_set:
+            with zf.open("xl/sharedStrings.xml") as f:
+                for _, si in etree.iterparse(f, events=("end",), tag="{*}si"):
+                    # Fast path: single <t> child
+                    children = list(si)
+                    if len(children) == 1 and children[0].tag.endswith("}t"):
+                        shared_strings.append((children[0].text or "").strip())
+                    else:
+                        parts = [t.text for t in si.iter() if t.tag.endswith("}t") and t.text]
+                        shared_strings.append("".join(parts).strip())
+                    si.clear()
+
+        # 3. Date style indices from xl/styles.xml
+        date_xf_indices: set[int] = set()
+        if "xl/styles.xml" in names_set:
+            st_root = etree.fromstring(zf.read("xl/styles.xml"))
+            custom_date_fmts: set[int] = set()
+            for nf in st_root.xpath(".//*[local-name()='numFmts']/*[local-name()='numFmt']"):
+                try:
+                    nf_id = int(nf.attrib.get("numFmtId", "-1"))
+                except ValueError:
+                    continue
+                if _is_excel_date_fmt(nf.attrib.get("formatCode", "")):
+                    custom_date_fmts.add(nf_id)
+            for idx, xf in enumerate(st_root.xpath(".//*[local-name()='cellXfs']/*[local-name()='xf']")):
+                try:
+                    nf_id = int(xf.attrib.get("numFmtId", "0"))
+                except ValueError:
+                    nf_id = 0
+                if nf_id in _STD_DATE_FMTS or nf_id in custom_date_fmts:
+                    date_xf_indices.add(idx)
+
+        # 4. Choose sheet
+        chosen = sheet_name if sheet_name in sheet_names else None
+        if chosen is None:
+            if len(sheet_entries) == 1:
+                chosen = sheet_entries[0][0]
+            else:
+                best_score = -1
+                for sname, spath in sheet_entries:
+                    non_empty = 0
+                    row_cnt = 0
+                    with zf.open(spath) as f:
+                        for _, row_el in etree.iterparse(f, events=("end",), tag="{*}row"):
+                            row_cnt += 1
+                            for c_el in row_el:
+                                v_el = c_el.find("{*}v")
+                                if v_el is not None and v_el.text and v_el.text.strip():
+                                    non_empty += 1
+                                else:
+                                    is_el = c_el.find("{*}is")
+                                    if is_el is not None and "".join(is_el.itertext()).strip():
+                                        non_empty += 1
+                            row_el.clear()
+                            if row_cnt >= 100:
+                                break
+                    if non_empty > best_score:
+                        best_score = non_empty
+                        chosen = sname
+
+        chosen = chosen or sheet_names[0]
+        chosen_path = dict(sheet_entries)[chosen]
+
+        # 5. Parse chosen sheet
+        grid: list[list[str]] = []
+        epoch = dt.datetime(1899, 12, 30)
+        with zf.open(chosen_path) as f:
+            for _, row_el in etree.iterparse(f, events=("end",), tag="{*}row"):
+                r_idx_str = row_el.attrib.get("r")
+                if r_idx_str and r_idx_str.isdigit():
+                    target_r = int(r_idx_str) - 1
+                    while len(grid) < target_r:
+                        grid.append([])
+
+                row_vals: list[str] = []
+                next_col = 0
+                for c_el in row_el:
+                    ref = c_el.attrib.get("r", "")
+                    col_idx = _col_letters_to_idx(ref) if ref else next_col
+                    if col_idx < 0:
+                        col_idx = next_col
+                    while len(row_vals) <= col_idx:
+                        row_vals.append("")
+                    next_col = col_idx + 1
+
+                    ctype = c_el.attrib.get("t", "")
+                    val_str = ""
+                    if ctype == "s":
+                        v_el = c_el.find("{*}v")
+                        if v_el is not None and v_el.text is not None:
+                            try:
+                                val_str = shared_strings[int(v_el.text)]
+                            except (ValueError, IndexError):
+                                val_str = ""
+                    elif ctype == "inlineStr":
+                        is_el = c_el.find("{*}is")
+                        if is_el is not None:
+                            val_str = "".join(t.text for t in is_el.iter() if t.tag.endswith("}t") and t.text).strip()
+                    elif ctype in ("str", "b", "e"):
+                        v_el = c_el.find("{*}v")
+                        if v_el is not None and v_el.text is not None:
+                            if ctype == "b":
+                                val_str = "TRUE" if v_el.text == "1" else "FALSE"
+                            else:
+                                val_str = v_el.text.strip()
+                    else:
+                        v_el = c_el.find("{*}v")
+                        if v_el is not None and v_el.text is not None:
+                            raw_num = v_el.text.strip()
+                            s_attr = c_el.attrib.get("s")
+                            if s_attr and s_attr.isdigit() and int(s_attr) in date_xf_indices:
+                                try:
+                                    serial = float(raw_num)
+                                    if 1 <= serial <= 2958465:
+                                        val_str = (epoch + dt.timedelta(days=serial)).date().isoformat()
+                                    else:
+                                        val_str = raw_num
+                                except ValueError:
+                                    val_str = raw_num
+                            else:
+                                val_str = raw_num
+                    row_vals[col_idx] = val_str
+                grid.append(row_vals)
+                row_el.clear()
+
+    return grid, sheet_names, chosen
+
+
 def _load_xlsx_grid(
     file_bytes: bytes, sheet_name: str | None = None
 ) -> tuple[list[list[str]], list[str], str]:
+    try:
+        return _load_xlsx_grid_fast(file_bytes, sheet_name=sheet_name)
+    except Exception:
+        pass
+
     wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
     sheet_names = list(wb.sheetnames)
     if not sheet_names:

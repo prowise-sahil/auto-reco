@@ -1138,6 +1138,7 @@
             <tbody id="mainTbody"></tbody>
           </table>
         </div>
+        <div id="tablePager" class="toolbar hidden" style="margin-top:10px;justify-content:space-between;align-items:center;"></div>
       </div>
 
       <!-- Reconciliation Audit Bridge -->
@@ -1279,6 +1280,8 @@
       statusFilter: "ALL",
       search: "",
       expandedGroupId: null,
+      page: 1,
+      pageSize: 200,
     };
 
     const SLOT_META = {
@@ -1898,6 +1901,7 @@
     }
 
     function syncTabsAndRender() {
+      state.page = 1;
       document.querySelectorAll(".tab-btn").forEach((b) => {
         b.classList.toggle("active", b.dataset.tab === state.activeTab);
       });
@@ -1927,6 +1931,7 @@
         container.querySelectorAll(".fpill").forEach((btn) => {
           btn.addEventListener("click", () => {
             state.statusFilter = btn.dataset.status;
+            state.page = 1;
             renderFilterPills();
             renderActiveTable();
           });
@@ -1959,6 +1964,49 @@
         });
       });
     }
+
+    function paginateRows(rows) {
+      const pager = $("tablePager");
+      const total = rows.length;
+      const ps = state.pageSize;
+      if (!ps || total <= ps) {
+        if (total <= 200) {
+          pager.classList.add("hidden");
+          pager.innerHTML = "";
+          return rows;
+        }
+      }
+      const totalPages = ps ? Math.max(1, Math.ceil(total / ps)) : 1;
+      if (state.page > totalPages) state.page = totalPages;
+      if (state.page < 1) state.page = 1;
+      const start = ps ? (state.page - 1) * ps : 0;
+      const end = ps ? Math.min(total, start + ps) : total;
+
+      pager.classList.remove("hidden");
+      pager.innerHTML = `
+        <span style="font-size:12px;color:var(--muted);">
+          Showing <strong>${total ? start + 1 : 0}–${end}</strong> of <strong>${total}</strong> rows
+        </span>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button type="button" class="btn btn-outline btn-sm" ${state.page <= 1 || !ps ? "disabled" : ""} onclick="changeTablePage(${state.page - 1})">Prev</button>
+          <span style="font-size:12px;color:var(--muted);">Page ${state.page} / ${totalPages}</span>
+          <button type="button" class="btn btn-outline btn-sm" ${state.page >= totalPages || !ps ? "disabled" : ""} onclick="changeTablePage(${state.page + 1})">Next</button>
+          <button type="button" class="btn btn-outline btn-sm" onclick="togglePageSize()">${ps ? "Show All" : "Paginate (200)"}</button>
+        </div>
+      `;
+      return ps ? rows.slice(start, end) : rows;
+    }
+
+    window.changeTablePage = function (p) {
+      state.page = p;
+      renderActiveTable();
+    };
+
+    window.togglePageSize = function () {
+      state.pageSize = state.pageSize ? 0 : 200;
+      state.page = 1;
+      renderActiveTable();
+    };
 
     function renderActiveTable() {
       const data = state.lastResult;
@@ -2026,7 +2074,8 @@
           </tr>
         `;
 
-        const bodyHtml = rows
+        const pageRows = paginateRows(rows);
+        const bodyHtml = pageRows
           .map((r) => {
             const typeDisp = r.type === "Dynamics" ? "Dynamic" : r.type;
             return `
@@ -2130,11 +2179,12 @@
         `;
 
         if (!rows.length) {
+          $("tablePager").classList.add("hidden");
           tbody.innerHTML = `<tr><td colspan="13" style="text-align:center;padding:24px;color:var(--muted);">No matching items found.</td></tr>`;
           return;
         }
 
-        tbody.innerHTML = rows
+        tbody.innerHTML = paginateRows(rows)
           .map((g) => {
             const expanded = state.expandedGroupId === g.group_id;
             let html = `
@@ -2220,7 +2270,7 @@
             <th>Posting Date</th><th>Doc Date</th><th class="num">Net Amount</th><th class="num">TDS/WHT</th><th>Clearing Doc</th><th>Text</th>
           </tr>
         `;
-        tbody.innerHTML = rows
+        tbody.innerHTML = paginateRows(rows)
           .map(
             (e) => `
             <tr>
@@ -2257,7 +2307,7 @@
           </tr>
         `;
         tbody.innerHTML = rows.length
-          ? rows
+          ? paginateRows(rows)
               .map(
                 (e) => `
                 <tr>
@@ -2293,7 +2343,7 @@
             <th>Particulars</th><th class="num">Debit</th><th class="num">Credit</th><th class="num">Inline TDS</th><th class="num">Net (Our Sign)</th>
           </tr>
         `;
-        tbody.innerHTML = rows
+        tbody.innerHTML = paginateRows(rows)
           .map(
             (e) => `
             <tr>
@@ -2330,6 +2380,7 @@
 
     $("searchInput").addEventListener("input", (e) => {
       state.search = e.target.value;
+      state.page = 1;
       renderActiveTable();
     });
 
