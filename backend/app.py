@@ -693,6 +693,7 @@ async def run_reconciliation(
             enable_fuzzy_ref=bool(cfg.get("enable_fuzzy_ref", True)),
             our_label=cfg.get("our_label"),
             vendor_label=cfg.get("vendor_label"),
+            payment_date_tolerance_days=int(cfg.get("payment_date_tolerance_days", 15)),
         )
 
         vendor_label = (

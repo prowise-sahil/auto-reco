@@ -73,6 +73,7 @@ def main() -> None:
         combined,
         ven_parsed,
         roundoff_tolerance=args.round_tol,
+        payment_date_tolerance_days=args.date_tol,
     )
 
     xlsx_bytes = export_reconciliation_excel(combined, ven_parsed, reco, reco_sheet=reco_sheet)

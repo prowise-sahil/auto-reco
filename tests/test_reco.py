@@ -925,6 +925,55 @@ class TestVendorRecoFormats(unittest.TestCase):
         self.assertEqual(ins_tally.json()["source_type"], "Tally")
         self.assertEqual(ins_tally.json()["column_map"]["ref"], 3)
 
+    def test_individual_payment_entries_use_sap_posting_date(self) -> None:
+        # Sep-25 has NO difference (two SAP payments = 3000, two Vendor receipts = 3000) -> stays monthly "Sep-25".
+        # Oct-25 HAS a difference (SAP 4500 vs Vendor 3500) -> expands individual-wise using SAP Posting Date.
+        sap_csv = "\n".join(
+            [
+                "Document Type,Document Number,Posting Date,Reference,Document Date,Amount in Local Currency,Withholding Tax Amt",
+                "RE,1001,01-Sep-25,INV-1,9/1/2025,-8000.00,0",
+                "KZ,2001,05-Sep-25,PAY-S1,9/5/2025,1200.00,0",
+                "KZ,2002,20-Sep-25,PAY-S2,9/20/2025,1800.00,0",
+                "KZ,3001,10-Oct-25,PAY-A,09/28/2025,1000.00,0",
+                "KZ,3002,10-Oct-25,PAY-B,10/10/2025,2000.00,0",
+                "KZ,3003,18-Oct-25,PAY-C,10/18/2025,1500.00,0",
+            ]
+        ).encode("utf-8")
+        ven_csv = "\n".join(
+            [
+                "Date,Vch Type,Vch No.,Reference,Debit,Credit",
+                "01-Sep-25,Sales,INV-1,INV-1,8000.00,0.00",
+                "06-Sep-25,Receipt,RCPT-S1,RCPT-S1,0.00,1200.00",
+                "21-Sep-25,Receipt,RCPT-S2,RCPT-S2,0.00,1800.00",
+                "11-Oct-25,Receipt,RCPT-1,RCPT-1,0.00,1000.00",
+                "12-Oct-25,Receipt,RCPT-2,RCPT-2,0.00,2000.00",
+                "20-Oct-25,Receipt,RCPT-3,RCPT-3,0.00,500.00",
+            ]
+        ).encode("utf-8")
+
+        sap = parse_sap_file(sap_csv, "sap.csv")
+        comb = combine_our_books(sap, None)
+        ven = parse_vendor_file(ven_csv, "ven.csv", our_invoice_ref_keys={"INV1"})
+        rs = build_reco_statement(comb, ven)
+
+        self.assertEqual(rs["variance_check"], 0.0)
+        pay_rows = [r for r in rs["rows"] if r["voucher_type"] == "Payment"]
+        self.assertEqual(len(pay_rows), 5)
+        self.assertEqual(
+            [r["invoice_no"] for r in pay_rows],
+            ["Sep-25", "10-Oct-25 | 3001", "10-Oct-25 | 3002", "18-Oct-25 | 3003", "20-Oct-25 | RCPT-3"],
+        )
+        # Sep-25 stayed monthly with 0 diff; Oct-25 expanded individually by Posting Date
+        self.assertEqual(pay_rows[0]["our_pay"], -3000.0)
+        self.assertEqual(pay_rows[0]["ven_pay"], -3000.0)
+        self.assertEqual(pay_rows[0]["diff_net"], 0.0)
+        self.assertEqual(pay_rows[1]["diff_net"], 0.0)
+        self.assertEqual(pay_rows[2]["diff_net"], 0.0)
+        self.assertEqual(pay_rows[3]["our_pay"], -1500.0)
+        self.assertEqual(pay_rows[3]["ven_pay"], 0.0)
+        self.assertEqual(pay_rows[4]["our_pay"], 0.0)
+        self.assertEqual(pay_rows[4]["ven_pay"], -500.0)
+
 
 if __name__ == "__main__":
     unittest.main()

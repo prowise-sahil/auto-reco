@@ -35,14 +35,36 @@ def _month_label(date_str: str) -> str:
     return d.strftime("%b-%y")
 
 
-def _month_sort_key(label: str) -> tuple[int, int, str]:
+def _month_date_key(label: str) -> tuple[int, int, int]:
     if not label or label == "Undated":
-        return (9999, 12, label)
+        return (9999, 12, 0)
     try:
         d = dt.datetime.strptime(label, "%b-%y").date()
-        return (d.year, d.month, label)
+        return (d.year, d.month, 0)
     except ValueError:
-        return (9999, 11, label)
+        return (9999, 11, 0)
+
+
+def _date_label(date_str: str) -> str:
+    d = parse_single_date(date_str)
+    if not d:
+        return "Undated"
+    return d.strftime("%d-%b-%y")
+
+
+def _payment_label(date_str: str, doc_no: str) -> str:
+    d_lbl = _date_label(date_str)
+    doc = (doc_no or "").strip()
+    if d_lbl != "Undated" and doc:
+        return f"{d_lbl} | {doc}"
+    return doc or d_lbl
+
+
+def _date_sort_key(date_str: str) -> tuple[int, int, int]:
+    d = parse_single_date(date_str)
+    if not d:
+        return (9999, 12, 31)
+    return (d.year, d.month, d.day)
 
 
 def _derive_initials(name: str, fallback: str) -> str:
@@ -64,6 +86,7 @@ def build_reco_statement(
     enable_fuzzy_ref: bool = True,
     our_label: str | None = None,
     vendor_label: str | None = None,
+    payment_date_tolerance_days: int = 15,
 ) -> dict[str, Any]:
     """
     Build the exact 31-column Reconciliation Sheet:
@@ -375,91 +398,304 @@ def build_reco_statement(
             )
         )
 
-    # Payments — aggregated by Month (MMM-YY)
-    # Group Our payments by (source_bucket, month) — wait: if both Dynamics & SAP exist in different months,
-    # keeping source ("Dynamic" / "SAP") per month cleanly distinguishes Dynamics Aug-25 from SAP Sep-25..Apr-26!
-    our_pay_buckets: dict[tuple[str, str], dict[str, Any]] = {}
-    for op in our_payments:
-        m_lbl = _month_label(op.get("posting_date") or op.get("doc_date") or "")
-        key = (op["source"], m_lbl)
-        b = our_pay_buckets.setdefault(key, {"pay": 0.0, "tds": 0.0, "docs": []})
-        b["pay"] = round(b["pay"] + (-op["net_amount"]), 2)
-        # Signed TDS: positive payment deducts negative TDS; reversed negative payment adds back positive TDS
+    # Payments: keep Monthly summary row when month has NO difference,
+    # and expand to individual-wise Payment entries (using SAP Posting Date) when month HAS a difference.
+    def _our_pay_date(op: dict[str, Any]) -> str:
+        return (op.get("posting_date") or op.get("doc_date") or "").strip()
+
+    def _our_pay_vals(op: dict[str, Any]) -> tuple[float, float]:
+        pay_val = round(-op["net_amount"], 2)
         tds_abs = abs(op.get("tds_amount", 0.0))
         if tds_abs > 0:
-            signed_tds = -tds_abs if op["net_amount"] >= 0 else tds_abs
-            b["tds"] = round(b["tds"] + signed_tds, 2)
-        b["docs"].append(op["doc_no"])
+            signed_tds = round(-tds_abs if op["net_amount"] >= 0 else tds_abs, 2)
+        else:
+            signed_tds = 0.0
+        return pay_val, signed_tds
 
-    ven_pay_buckets: dict[str, dict[str, Any]] = {}
+    def _day_gap(d1_str: str, d2_str: str) -> int | None:
+        d1 = parse_single_date(d1_str)
+        d2 = parse_single_date(d2_str)
+        if not d1 or not d2:
+            return None
+        return abs((d1 - d2).days)
+
+    our_by_month: dict[str, list[dict[str, Any]]] = {}
+    for op in our_payments:
+        our_by_month.setdefault(_month_label(_our_pay_date(op)), []).append(op)
+
+    ven_by_month: dict[str, list[dict[str, Any]]] = {}
     for vp in ven_payments:
-        m_lbl = _month_label(vp.get("date") or "")
-        b = ven_pay_buckets.setdefault(m_lbl, {"pay": 0.0, "tds": 0.0, "docs": [], "roundoff": 0.0})
-        b["pay"] = round(b["pay"] + (-vp["net_amount"]), 2)
-        b["roundoff"] = round(b["roundoff"] + vp.get("sub_roundoff", 0.0), 2)
-        b["docs"].append(vp.get("vch_no") or vp["id"])
+        ven_by_month.setdefault(_month_label(vp.get("date") or ""), []).append(vp)
 
+    tj_by_month: dict[str, list[dict[str, Any]]] = {}
     for tj in unlinked_ven_tds_journals:
-        m_lbl = _month_label(tj.get("date") or "")
-        b = ven_pay_buckets.setdefault(m_lbl, {"pay": 0.0, "tds": 0.0, "docs": [], "roundoff": 0.0})
-        b["tds"] = round(b["tds"] + (-tj["net_amount"]), 2)
-        b["docs"].append(f"JV:{tj.get('vch_no') or tj['id']}")
+        tj_by_month.setdefault(_month_label(tj.get("date") or ""), []).append(tj)
 
-    # Align Our monthly payment buckets with Vendor monthly buckets
-    # If a month appears in both Our and Vendor, attach Vendor totals to the Our month row (or SAP first)
     all_months_order = sorted(
-        set([k[1] for k in our_pay_buckets] + list(ven_pay_buckets.keys())),
-        key=_month_sort_key,
+        set(our_by_month) | set(ven_by_month) | set(tj_by_month),
+        key=_month_date_key,
     )
-    used_ven_months: set[str] = set()
+
+    pay_rows_with_sort: list[tuple[tuple[tuple[int, int, int], int, int], dict[str, Any]]] = []
+    diff_our_payments: list[dict[str, Any]] = []
+    diff_ven_payments: list[dict[str, Any]] = []
+    diff_ven_tds_journals: list[dict[str, Any]] = []
 
     for m_lbl in all_months_order:
-        # Find Our buckets in this month (prefer Dynamics then SAP)
-        matching_our_keys = [k for k in our_pay_buckets if k[1] == m_lbl]
-        matching_our_keys.sort(key=lambda x: (0 if x[0] == "Dynamics" else 1))
-        if matching_our_keys:
-            for idx, (src, _) in enumerate(matching_our_keys):
-                ob = our_pay_buckets[(src, m_lbl)]
-                vb = ven_pay_buckets.get(m_lbl) if (idx == len(matching_our_keys) - 1 and m_lbl not in used_ven_months) else None
-                if vb is not None:
-                    used_ven_months.add(m_lbl)
-                v_pay = vb["pay"] if vb else 0.0
-                v_tds = vb["tds"] if vb else 0.0
-                v_net = round(v_pay + v_tds, 2)
-                rows.append(
-                    _new_row(
+        m_our = our_by_month.get(m_lbl, [])
+        m_ven = ven_by_month.get(m_lbl, [])
+        m_tj = tj_by_month.get(m_lbl, [])
+
+        m_our_pay = round(sum(_our_pay_vals(op)[0] for op in m_our), 2)
+        m_our_tds = round(sum(_our_pay_vals(op)[1] for op in m_our), 2)
+        m_ven_pay = round(sum(-vp["net_amount"] for vp in m_ven), 2)
+        m_ven_tds = round(sum(-tj["net_amount"] for tj in m_tj), 2)
+        m_ven_net = round(m_ven_pay + m_ven_tds, 2)
+
+        if abs(m_our_pay - m_ven_net) <= 0.01 and abs(m_our_tds - m_ven_tds) <= 0.01:
+            # Month matches cleanly -> keep monthly summary row(s) as before
+            by_src: dict[str, dict[str, float]] = {}
+            for op in m_our:
+                p_v, t_v = _our_pay_vals(op)
+                sb = by_src.setdefault(op["source"], {"pay": 0.0, "tds": 0.0})
+                sb["pay"] = round(sb["pay"] + p_v, 2)
+                sb["tds"] = round(sb["tds"] + t_v, 2)
+            src_list = sorted(by_src.keys(), key=lambda s: 0 if s == "Dynamics" else 1)
+            m_sort = _month_date_key(m_lbl)
+            m_roundoff = round(sum(vp.get("sub_roundoff", 0.0) for vp in m_ven), 2)
+
+            if src_list:
+                for idx, src in enumerate(src_list):
+                    sb = by_src[src]
+                    attach_ven = idx == len(src_list) - 1
+                    v_p = m_ven_pay if attach_ven else 0.0
+                    v_t = m_ven_tds if attach_ven else 0.0
+                    v_n = m_ven_net if attach_ven else 0.0
+                    src_rank = 0 if src == "Dynamics" else 1
+                    row = _new_row(
                         src,
                         "Payment",
                         m_lbl,
-                        our_pay=ob["pay"],
-                        our_tds=ob["tds"],
-                        our_net=ob["pay"],
-                        ven_pay=v_pay,
-                        ven_tds=v_tds,
-                        ven_net=v_net,
+                        our_pay=sb["pay"],
+                        our_tds=sb["tds"],
+                        our_net=sb["pay"],
+                        ven_pay=v_p,
+                        ven_tds=v_t,
+                        ven_net=v_n,
                         meta={
                             "kind": "payment",
                             "month": m_lbl,
-                            "ven_tds_journal": v_tds,
-                            "ven_roundoff": vb["roundoff"] if vb else 0.0,
+                            "ven_tds_journal": v_t,
+                            "ven_roundoff": m_roundoff if attach_ven else 0.0,
                         },
                     )
-                )
-        elif m_lbl in ven_pay_buckets and m_lbl not in used_ven_months:
-            vb = ven_pay_buckets[m_lbl]
-            used_ven_months.add(m_lbl)
-            v_net = round(vb["pay"] + vb["tds"], 2)
-            rows.append(
-                _new_row(
+                    pay_rows_with_sort.append(((m_sort, src_rank, idx), row))
+            elif m_ven or m_tj:
+                row = _new_row(
                     "Vendor",
                     "Payment",
                     m_lbl,
-                    ven_pay=vb["pay"],
-                    ven_tds=vb["tds"],
-                    ven_net=v_net,
-                    meta={"kind": "payment", "month": m_lbl, "ven_tds_journal": vb["tds"]},
+                    ven_pay=m_ven_pay,
+                    ven_tds=m_ven_tds,
+                    ven_net=m_ven_net,
+                    meta={"kind": "payment", "month": m_lbl, "ven_tds_journal": m_ven_tds},
                 )
+                pay_rows_with_sort.append(((m_sort, 2, 0), row))
+        else:
+            diff_our_payments.extend(m_our)
+            diff_ven_payments.extend(m_ven)
+            diff_ven_tds_journals.extend(m_tj)
+
+    # Unlinked Vendor TDS Journals from months with differences
+    for tj in diff_ven_tds_journals:
+        tj_dt = tj.get("date") or ""
+        tj_amt = round(-tj["net_amount"], 2)
+        rows.append(
+            _new_row(
+                "Vendor",
+                "TDS",
+                _payment_label(tj_dt, tj.get("vch_no") or tj["id"]),
+                ven_tds=tj_amt,
+                ven_net=tj_amt,
+                meta={"kind": "tds_journal", "ven_tds_journal": tj_amt, "date": tj_dt},
             )
+        )
+
+    used_our_pay: set[str] = set()
+    used_ven_pay: set[str] = set()
+    matched_pay_pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    # Pass P1: 1-to-1 Exact Amount match within payment date tolerance (closest date first)
+    ven_by_paise: dict[int, list[dict[str, Any]]] = {}
+    for vp in diff_ven_payments:
+        ven_by_paise.setdefault(int(round(vp["net_amount"] * 100)), []).append(vp)
+
+    p1_cands: list[tuple[int, int, int, dict[str, Any], dict[str, Any]]] = []
+    for o_idx, op in enumerate(diff_our_payments):
+        op_dt = _our_pay_date(op)
+        tgt = int(round(op["net_amount"] * 100))
+        for b in (tgt - 1, tgt, tgt + 1):
+            for vp in ven_by_paise.get(b, ()):
+                if abs(op["net_amount"] - vp["net_amount"]) <= 0.01:
+                    gap = _day_gap(op_dt, vp.get("date") or "")
+                    if gap is None or gap <= payment_date_tolerance_days:
+                        p1_cands.append((gap if gap is not None else 999, o_idx, vp.get("row_number", 0), op, vp))
+    p1_cands.sort(key=lambda x: (x[0], x[1], x[2]))
+    for _, _, _, op, vp in p1_cands:
+        if op["id"] in used_our_pay or vp["id"] in used_ven_pay:
+            continue
+        used_our_pay.add(op["id"])
+        used_ven_pay.add(vp["id"])
+        matched_pay_pairs.append((op, vp))
+
+    # Pass P2: 1-to-1 Payment Gross vs Net-of-WHT / TDS match
+    rem_ven_by_int: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    for v_idx, vp in enumerate(diff_ven_payments):
+        if vp["id"] not in used_ven_pay:
+            rem_ven_by_int.setdefault(int(round(vp["net_amount"])), []).append((v_idx, vp))
+
+    p2_cands: list[tuple[float, int, int, dict[str, Any], dict[str, Any]]] = []
+    for o_idx, op in enumerate(diff_our_payments):
+        if op["id"] in used_our_pay or abs(op.get("tds_amount", 0.0)) <= 0.0:
+            continue
+        op_dt = _our_pay_date(op)
+        net_after_wht = round(op["net_amount"] - op["tds_amount"], 2)
+        lo_b = int(round(net_after_wht - roundoff_tolerance)) - 1
+        hi_b = int(round(net_after_wht + roundoff_tolerance)) + 1
+        for b in range(lo_b, hi_b + 1):
+            for v_idx, vp in rem_ven_by_int.get(b, ()):
+                if vp["id"] in used_ven_pay:
+                    continue
+                diff_wht = abs(net_after_wht - vp["net_amount"])
+                if diff_wht <= roundoff_tolerance:
+                    gap = _day_gap(op_dt, vp.get("date") or "")
+                    if gap is None or gap <= payment_date_tolerance_days:
+                        p2_cands.append((round(diff_wht, 2), gap if gap is not None else 999, o_idx * 100000 + v_idx, op, vp))
+    p2_cands.sort(key=lambda x: (x[0], x[1], x[2]))
+    for _, _, _, op, vp in p2_cands:
+        if op["id"] in used_our_pay or vp["id"] in used_ven_pay:
+            continue
+        used_our_pay.add(op["id"])
+        used_ven_pay.add(vp["id"])
+        matched_pay_pairs.append((op, vp))
+
+    # Pass P3: 1-to-1 Bank Amount / Round-Off tolerance match
+    p3_ven_by_int: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    p3_ven_by_bank: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    for v_idx, vp in enumerate(diff_ven_payments):
+        if vp["id"] not in used_ven_pay:
+            p3_ven_by_int.setdefault(int(round(vp["net_amount"])), []).append((v_idx, vp))
+            p3_ven_by_bank.setdefault(int(round(vp.get("bank_amount", vp["net_amount"]))), []).append((v_idx, vp))
+
+    p3_cands: list[tuple[float, int, int, dict[str, Any], dict[str, Any]]] = []
+    for o_idx, op in enumerate(diff_our_payments):
+        if op["id"] in used_our_pay:
+            continue
+        op_dt = _our_pay_date(op)
+        amt = op["net_amount"]
+        seen_vi: set[int] = set()
+        hits_vi: list[tuple[int, dict[str, Any]]] = []
+        lo_b = int(round(amt - roundoff_tolerance)) - 1
+        hi_b = int(round(amt + roundoff_tolerance)) + 1
+        for b in range(lo_b, hi_b + 1):
+            for v_idx, vp in p3_ven_by_int.get(b, ()):
+                if v_idx not in seen_vi and vp["id"] not in used_ven_pay:
+                    seen_vi.add(v_idx)
+                    hits_vi.append((v_idx, vp))
+        b_int = int(round(amt))
+        for b in (b_int - 1, b_int, b_int + 1):
+            for v_idx, vp in p3_ven_by_bank.get(b, ()):
+                if v_idx not in seen_vi and vp["id"] not in used_ven_pay:
+                    seen_vi.add(v_idx)
+                    hits_vi.append((v_idx, vp))
+        for v_idx, vp in hits_vi:
+            gap = _day_gap(op_dt, vp.get("date") or "")
+            if gap is not None and gap > payment_date_tolerance_days:
+                continue
+            bank_ok = abs(amt - vp.get("bank_amount", amt)) <= 0.05
+            tol_ok = abs(amt - vp["net_amount"]) <= roundoff_tolerance
+            if bank_ok or tol_ok:
+                diff_r = 0.0 if bank_ok else round(abs(amt - vp["net_amount"]), 2)
+                p3_cands.append((diff_r, gap if gap is not None else 999, o_idx * 100000 + v_idx, op, vp))
+    p3_cands.sort(key=lambda x: (x[0], x[1], x[2]))
+    for _, _, _, op, vp in p3_cands:
+        if op["id"] in used_our_pay or vp["id"] in used_ven_pay:
+            continue
+        used_our_pay.add(op["id"])
+        used_ven_pay.add(vp["id"])
+        matched_pay_pairs.append((op, vp))
+
+    for seq_i, (op, vp) in enumerate(matched_pay_pairs):
+        op_dt = _our_pay_date(op)
+        o_pay, o_tds = _our_pay_vals(op)
+        v_pay = round(-vp["net_amount"], 2)
+        src_rank = 0 if op["source"] == "Dynamics" else 1
+        row = _new_row(
+            op["source"],
+            "Payment",
+            _payment_label(op_dt, op.get("doc_no", "")),
+            our_pay=o_pay,
+            our_tds=o_tds,
+            our_net=o_pay,
+            ven_pay=v_pay,
+            ven_tds=0.0,
+            ven_net=v_pay,
+            meta={
+                "kind": "payment",
+                "date": op_dt,
+                "ven_date": vp.get("date") or "",
+                "ven_roundoff": vp.get("sub_roundoff", 0.0),
+                "matched": True,
+            },
+        )
+        pay_rows_with_sort.append(((_date_sort_key(op_dt), src_rank, seq_i), row))
+
+    for seq_i, op in enumerate(diff_our_payments):
+        if op["id"] in used_our_pay:
+            continue
+        op_dt = _our_pay_date(op)
+        o_pay, o_tds = _our_pay_vals(op)
+        src_rank = 0 if op["source"] == "Dynamics" else 1
+        row = _new_row(
+            op["source"],
+            "Payment",
+            _payment_label(op_dt, op.get("doc_no", "")),
+            our_pay=o_pay,
+            our_tds=o_tds,
+            our_net=o_pay,
+            meta={
+                "kind": "payment",
+                "date": op_dt,
+                "ext_ref_key": op.get("ext_ref_key") or "",
+                "clearing_doc": op.get("clearing_doc") or "",
+                "doc_no": op.get("doc_no") or "",
+            },
+        )
+        pay_rows_with_sort.append(((_date_sort_key(op_dt), src_rank, 100000 + seq_i), row))
+
+    for seq_i, vp in enumerate(diff_ven_payments):
+        if vp["id"] in used_ven_pay:
+            continue
+        vp_dt = vp.get("date") or ""
+        v_pay = round(-vp["net_amount"], 2)
+        row = _new_row(
+            "Vendor",
+            "Payment",
+            _payment_label(vp_dt, vp.get("vch_no") or vp["id"]),
+            ven_pay=v_pay,
+            ven_tds=0.0,
+            ven_net=v_pay,
+            meta={
+                "kind": "payment",
+                "date": vp_dt,
+                "ven_roundoff": vp.get("sub_roundoff", 0.0),
+            },
+        )
+        pay_rows_with_sort.append(((_date_sort_key(vp_dt), 2, 200000 + seq_i), row))
+
+    pay_rows_with_sort.sort(key=lambda x: x[0])
+    for _, row in pay_rows_with_sort:
+        rows.append(row)
 
     # ------------------------------------------------------------------
     # CROSS-ROW OFFSET RESOLUTION (Col 18, always sums to 0.00)
@@ -574,7 +810,7 @@ def build_reco_statement(
                 rows[best_i]["offset"] = round(rows[best_i]["offset"] - off_amt, 2)
                 cr["offset"] = round(cr["offset"] + off_amt, 2)
 
-    # 2. Link Unreferenced Vendor TDS Journal on Payment row to matching Invoice Diff
+    # 2. Link Unreferenced Vendor TDS Journal (on TDS or Payment row) to matching Invoice Diff
     inv_by_rem_int: dict[int, list[int]] = {}
     for i_idx, ir in enumerate(rows):
         if ir["voucher_type"] == "Invoice":
@@ -582,7 +818,7 @@ def build_reco_statement(
             inv_by_rem_int.setdefault(int(round(rem_i)), []).append(i_idx)
 
     for p_idx, pr in enumerate(rows):
-        if pr["voucher_type"] != "Payment":
+        if pr["voucher_type"] not in {"Payment", "TDS"}:
             continue
         jv_tds = pr["_meta"].get("ven_tds_journal", 0.0)  # negative, e.g. -4400.00
         if jv_tds == 0:
@@ -636,6 +872,49 @@ def build_reco_statement(
                 used_small.add(i)
                 used_small.add(j)
                 break
+
+    # 3B. Link grouped batch payments (multiple individual Our payments sharing ext_ref/clearing_doc = 1 Vendor payment)
+    # and same-side payment reversals via zero-sum Offset while preserving every individual payment row
+    pay_batch_buckets: dict[str, list[int]] = {}
+    for p_idx, pr in enumerate(rows):
+        if pr["voucher_type"] != "Payment":
+            continue
+        rem_p = round(pr["diff_net"] + pr["offset"], 2)
+        if abs(rem_p) <= 0.005 or pr["ven_pay"] != 0:
+            continue
+        pmeta = pr["_meta"]
+        if pmeta.get("ext_ref_key"):
+            pay_batch_buckets.setdefault(f"REF:{pmeta['ext_ref_key']}", []).append(p_idx)
+        if pmeta.get("clearing_doc"):
+            pay_batch_buckets.setdefault(f"CLR:{pmeta['clearing_doc']}", []).append(p_idx)
+
+    for b_indices in pay_batch_buckets.values():
+        if len(b_indices) < 2:
+            continue
+        rems = [round(rows[idx]["diff_net"] + rows[idx]["offset"], 2) for idx in b_indices]
+        if any(abs(r) <= 0.005 for r in rems):
+            continue
+        b_sum = round(sum(rems), 2)
+        # Same-side payment contra reversal summing to 0
+        if abs(b_sum) <= 0.01:
+            for idx, r_val in zip(b_indices, rems):
+                rows[idx]["offset"] = round(rows[idx]["offset"] - r_val, 2)
+            continue
+        # Match against a single Vendor-only Payment row within date tolerance
+        b_dates = [rows[idx]["_meta"].get("date", "") for idx in b_indices]
+        for v_idx, vr in enumerate(rows):
+            if vr["voucher_type"] != "Payment" or vr["our_pay"] != 0:
+                continue
+            rem_v = round(vr["diff_net"] + vr["offset"], 2)
+            if abs(b_sum + rem_v) <= 0.01:
+                v_dt = vr["_meta"].get("date", "")
+                gaps = [_day_gap(bd, v_dt) for bd in b_dates]
+                valid_gaps = [g for g in gaps if g is not None]
+                if not valid_gaps or min(valid_gaps) <= payment_date_tolerance_days:
+                    for idx, r_val in zip(b_indices, rems):
+                        rows[idx]["offset"] = round(rows[idx]["offset"] - r_val, 2)
+                    vr["offset"] = round(vr["offset"] - rem_v, 2)
+                    break
 
 
     # ------------------------------------------------------------------

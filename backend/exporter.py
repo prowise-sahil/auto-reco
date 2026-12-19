@@ -163,7 +163,7 @@ def _populate_reco_sheet(
 
     ws.freeze_panes = "D4"
     ws.auto_filter.ref = f"A3:{get_column_letter(total_cols)}{max(3, 3 + n_rows)}"
-    widths = [11, 14, 20] + [15] * 16 + [18] * len(act_cols)
+    widths = [11, 14, 26] + [15] * 16 + [18] * len(act_cols)
     for idx, w in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(idx)].width = w
 
