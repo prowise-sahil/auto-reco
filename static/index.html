@@ -692,6 +692,31 @@
       border-radius: 6px;
     }
 
+    .btn.is-loading {
+      cursor: wait;
+      opacity: 0.88;
+    }
+
+    .btn-spinner {
+      display: inline-block;
+      width: 14px;
+      height: 14px;
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      border-top-color: #ffffff;
+      border-radius: 50%;
+      animation: btnSpin 0.7s linear infinite;
+      flex-shrink: 0;
+    }
+
+    .btn-outline .btn-spinner {
+      border-color: rgba(15, 23, 42, 0.18);
+      border-top-color: var(--primary);
+    }
+
+    @keyframes btnSpin {
+      to { transform: rotate(360deg); }
+    }
+
     /* Alerts */
     .alert {
       padding: 11px 14px;
@@ -1659,6 +1684,8 @@
     const state = {
       files: { sap: [], dyn: null, ven: null, zoho: null },
       validity: { sap: null, dyn: true, ven: null, zoho: true },
+      isPreflighting: false,
+      isReconciling: false,
       sapOverride: { sheet_name: null, header_row: null, column_map: null, sign_mode: "our_ap", doc_type_overrides: {}, cn_keywords: [] },
       dynOverride: { sheet_name: null, header_row: null, column_map: null, sign_mode: "our_ap", doc_type_overrides: {}, cn_keywords: [] },
       zohoOverride: { sheet_name: null, header_row: null, column_map: null, sign_mode: "auto", doc_type_overrides: {}, cn_keywords: [] },
@@ -1941,6 +1968,8 @@
           state.sapOverride = { sheet_name: null, header_row: null, column_map: null, sign_mode: "our_ap", doc_type_overrides: {}, cn_keywords: [] };
         }
         state.preflight = null;
+        state.lastResult = null;
+        $("runTiming").textContent = "";
         validateSlot(k);
       }
     }
@@ -1951,6 +1980,8 @@
       state.files[key] = key === "sap" ? [] : null;
       state.validity[key] = (key === "dyn" || key === "zoho") ? true : null;
       state.preflight = null;
+      state.lastResult = null;
+      $("runTiming").textContent = "";
       renderPreflight(null);
       $(m.inp).value = "";
       $(m.row).classList.add("hidden");
@@ -1978,11 +2009,15 @@
     };
 
     function updateActionButtons() {
-      $("btnInspectVendor").disabled = !getActiveVendorFile();
+      const busy = Boolean(state.isPreflighting || state.isReconciling);
       const canVerify = allUploadsStructurallyValid();
-      $("btnPreflight").disabled = !canVerify;
-      const preflightBlocked = state.preflight && state.preflight.ready_to_reconcile === false;
-      $("btnReconcile").disabled = !(canVerify && !preflightBlocked);
+      const isReady = Boolean(canVerify && state.preflight && state.preflight.ready_to_reconcile === true);
+      $("btnInspectVendor").disabled = busy || !getActiveVendorFile();
+      $("btnPreflight").disabled = busy || !canVerify;
+      $("btnReconcile").disabled = busy || !isReady;
+      if (!state.isReconciling && !state.lastResult) {
+        $("btnReconcile").textContent = "2. Run Reconciliation";
+      }
     }
 
     setupDropzone("sap");
@@ -2120,6 +2155,7 @@
     }
 
     async function runPreflightVerification() {
+      if (state.isPreflighting || state.isReconciling) return false;
       if (!state.files.sap.length && !state.files.dyn && !state.files.zoho) {
         showError("Please upload at least one 'Our Books' file (SAP, Dynamic / Tally, or Zoho).");
         return false;
@@ -2131,8 +2167,10 @@
       }
       if (!allUploadsStructurallyValid()) return false;
       const btn = $("btnPreflight");
-      btn.disabled = true;
-      btn.textContent = "Verifying...";
+      state.isPreflighting = true;
+      btn.classList.add("is-loading");
+      btn.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span><span>Checking Files...</span>';
+      updateActionButtons();
       try {
         const fd = new FormData();
         state.files.sap.forEach((f) => fd.append("sap_file", f));
@@ -2142,20 +2180,26 @@
         fd.append("config_json", JSON.stringify(buildConfig()));
 
         const res = await fetch("/api/preflight", { method: "POST", body: fd });
-        const pf = await res.json();
+        const rawText = await res.text();
+        let pf = {};
+        try {
+          pf = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          throw new Error(`Server returned HTTP ${res.status} (invalid response).`);
+        }
         if (!res.ok) throw new Error(pf.detail || "Preflight verification failed");
         state.preflight = pf;
         renderPreflight(pf);
-        updateActionButtons();
         return pf.ready_to_reconcile;
       } catch (err) {
         showError(err.message || "Preflight verification error.");
         state.preflight = null;
         renderPreflight(null);
-        updateActionButtons();
         return false;
       } finally {
-        btn.textContent = "1. Verify Files (Preflight)";
+        state.isPreflighting = false;
+        btn.classList.remove("is-loading");
+        btn.textContent = "1. Pre-Check Files";
         updateActionButtons();
       }
     }
@@ -2176,6 +2220,7 @@
     };
 
     async function runReconciliation() {
+      if (state.isReconciling || state.isPreflighting) return;
       if (!state.files.sap.length && !state.files.dyn && !state.files.zoho) {
         showError("Please upload at least one 'Our Books' file (SAP, Dynamic / Tally, or Zoho).");
         return;
@@ -2185,20 +2230,26 @@
         showError("Please upload the Vendor / Party Statement file.");
         return;
       }
-      if (!state.preflight) {
-        const ok = await runPreflightVerification();
-        if (!ok) return;
+      if (!allUploadsStructurallyValid()) {
+        showError("Please wait for all uploaded files to pass validation first.");
+        return;
       }
-      if (!state.preflight?.ready_to_reconcile) {
-        showError("Fix blocking preflight verification issues before reconciling.");
+      if (!state.preflight || state.preflight.ready_to_reconcile !== true) {
+        showError("Fix pre-check issues and ensure files are Ready before running reconciliation.");
+        updateActionButtons();
         return;
       }
       showError("");
       showInfo("");
       const btn = $("btnReconcile");
-      btn.disabled = true;
-      btn.textContent = "Reconciling...";
+      state.isReconciling = true;
+      btn.classList.add("is-loading");
+      btn.setAttribute("aria-busy", "true");
+      btn.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span><span>Reconciling...</span>';
+      $("runTiming").textContent = "Matching ledgers & generating report...";
+      updateActionButtons();
       const t0 = performance.now();
+      let succeeded = false;
 
       try {
         const fd = new FormData();
@@ -2209,7 +2260,13 @@
         fd.append("config_json", JSON.stringify(buildConfig()));
 
         const res = await fetch("/api/reconcile", { method: "POST", body: fd });
-        const data = await res.json();
+        const rawText = await res.text();
+        let data = {};
+        try {
+          data = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          throw new Error(`Server returned HTTP ${res.status} (invalid response).`);
+        }
         if (!res.ok) throw new Error(data.detail || "Reconciliation failed");
 
         state.lastResult = data;
@@ -2218,10 +2275,15 @@
         $("runTiming").textContent = `Completed in ${ms} ms`;
 
         renderResults(data);
+        succeeded = true;
       } catch (err) {
+        $("runTiming").textContent = "";
         showError(err.message || "Unexpected error while reconciling.");
       } finally {
-        btn.textContent = "2. Done !! , Again Run Reco";
+        state.isReconciling = false;
+        btn.classList.remove("is-loading");
+        btn.removeAttribute("aria-busy");
+        btn.textContent = succeeded ? "2. Done — Run Again" : "2. Run Reconciliation";
         updateActionButtons();
       }
     }
