@@ -242,13 +242,17 @@ def parse_sap_file(
     # Wrong-file detection & essential column validation for SAP
     hdr_norm = {_norm_header(h) for h in headers if h.strip()}
     if (
-        ("external document no" in hdr_norm or "external doc no" in hdr_norm)
+        (
+            "external document no" in hdr_norm
+            or "external doc no" in hdr_norm
+            or (("customer no" in hdr_norm or "vendor no" in hdr_norm) and "document no" in hdr_norm)
+        )
         and "amount in local currency" not in hdr_norm
         and "for it" not in hdr_norm
     ):
         raise ValueError(
             f"Wrong file uploaded for SAP ('{filename}'): detected Microsoft Dynamics columns "
-            f"('External Document No.'). Please upload this file in the Dynamic slot."
+            f"('External Document No.' / 'Customer No.' / 'Document No.'). Please upload this file in the Dynamic slot."
         )
     if (
         ("vch type" in hdr_norm or "particulars" in hdr_norm)
