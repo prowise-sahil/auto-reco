@@ -123,12 +123,18 @@
     /* Upload Grid */
     .upload-grid {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 14px;
       margin-bottom: 16px;
     }
 
-    @media (max-width: 960px) {
+    @media (max-width: 1120px) {
+      .upload-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 720px) {
       .upload-grid {
         grid-template-columns: 1fr;
       }
@@ -1359,6 +1365,26 @@
           </div>
           <div class="dz-status-msg hidden" id="statusVen"></div>
         </div>
+
+        <!-- Zoho Books File -->
+        <div class="dropzone" id="dzZoho">
+          <input type="file" id="fileZoho" accept=".csv,.xlsx,.xlsm,.xls,.tsv,.pdf,.txt" />
+          <div class="dz-head">
+            <span class="dz-step">Party Books &bull; Zoho <span class="info-tip" tabindex="0"
+                data-tip="Dedicated upload for raw Zoho Books Vendor Statements (Date, Transactions, Details, Amount, Payments, Balance) to match against your Dynamics / Vendor data file.">i</span></span>
+            <span class="dz-badge" id="badgeZoho">Zoho</span>
+          </div>
+          <div class="dz-title">Zoho Statement</div>
+          <div class="dz-sub">Separate upload for raw Zoho Books data. Matches against your Dynamics / Vendor ledger.</div>
+          <div class="dz-file-row hidden" id="rowZoho">
+            <span class="dz-filename" id="nameZoho"></span>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-outline btn-sm" onclick="openMapper(event, 'zoho')">Map Columns</button>
+              <button type="button" class="btn btn-outline btn-sm" onclick="clearFile(event, 'zoho')">Clear</button>
+            </div>
+          </div>
+          <div class="dz-status-msg hidden" id="statusZoho"></div>
+        </div>
       </div>
 
       <details class="rules-accordion">
@@ -1631,8 +1657,9 @@
 
   <script>
     const state = {
-      files: { sap: [], dyn: null, ven: null },
-      validity: { sap: null, dyn: true, ven: null },
+      files: { sap: [], dyn: null, ven: null, zoho: null },
+      validity: { sap: null, dyn: true, ven: null, zoho: true },
+      venAsDynamic: false,
       sapOverride: { sheet_name: null, header_row: null, column_map: null, sign_mode: "our_ap", doc_type_overrides: {}, cn_keywords: [] },
       dynOverride: { sheet_name: null, header_row: null, column_map: null, sign_mode: "our_ap", doc_type_overrides: {}, cn_keywords: [] },
       vendorOverride: { sheet_name: null, header_row: null, column_map: null, sign_mode: "auto", doc_type_overrides: {}, cn_keywords: [] },
@@ -1652,7 +1679,11 @@
       sap: { dz: "dzSap", inp: "fileSap", row: "rowSap", name: "nameSap", badge: "badgeSap", status: "statusSap", defBadge: "Required", apiRole: "sap" },
       dyn: { dz: "dzDyn", inp: "fileDyn", row: "rowDyn", name: "nameDyn", badge: "badgeDyn", status: "statusDyn", defBadge: "Optional / Legacy ERP", apiRole: "dynamic" },
       ven: { dz: "dzVen", inp: "fileVen", row: "rowVen", name: "nameVen", badge: "badgeVen", status: "statusVen", defBadge: "Required", apiRole: "vendor" },
+      zoho: { dz: "dzZoho", inp: "fileZoho", row: "rowZoho", name: "nameZoho", badge: "badgeZoho", status: "statusZoho", defBadge: "Zoho", apiRole: "vendor" },
     };
+
+    const getActiveVendorFile = () => state.files.zoho || state.files.ven;
+    const getActiveVendorSlot = () => (state.files.zoho ? "zoho" : "ven");
 
     const $ = (id) => document.getElementById(id);
     const parseCsvList = (s) => String(s || "").split(",").map((x) => x.trim()).filter(Boolean);
@@ -1765,8 +1796,9 @@
     async function validateSlot(key) {
       const isSap = key === "sap";
       const hasFile = isSap ? state.files.sap.length > 0 : Boolean(state.files[key]);
+      if (key === "ven") state.venAsDynamic = false;
       if (!hasFile) {
-        state.validity[key] = key === "dyn" ? true : null;
+        state.validity[key] = (key === "dyn" || key === "zoho") ? true : null;
         state.preflight = null;
         renderPreflight(null);
         updateActionButtons();
@@ -1798,6 +1830,31 @@
         }
         if (!res.ok || !info.valid) {
           const detail = info.detail || `File validation failed (HTTP ${res.status}).`;
+          // If user uploaded a Dynamics/SAP ledger in Vendor slot alongside Zoho Statement, validate it as Dynamics data
+          if (
+            key === "ven" &&
+            state.files.zoho &&
+            !state.files.dyn &&
+            !state.files.sap.length &&
+            /dynamics|sap/i.test(String(detail))
+          ) {
+            const dynFd = new FormData();
+            dynFd.append("role", "dynamic");
+            dynFd.append("file", state.files.ven);
+            dynFd.append("config_json", JSON.stringify(buildConfig()));
+            const dynRes = await fetch("/api/validate-file", { method: "POST", body: dynFd });
+            const dynInfo = await dynRes.json().catch(() => ({}));
+            if (dynRes.ok && dynInfo.valid) {
+              state.venAsDynamic = true;
+              state.validity.ven = true;
+              setSlotState("ven", "ok", "Dynamics Data", escHtml(dynInfo.summary || "Validated as Dynamics ledger (matching against Zoho Statement)."));
+              if (state.validity.sap !== false && state.validity.dyn !== false && state.validity.zoho !== false) {
+                showError("");
+              }
+              updateActionButtons();
+              return true;
+            }
+          }
           state.validity[key] = false;
           setSlotState(key, "err", "Invalid File", escHtml(detail));
           showError(detail);
@@ -1807,6 +1864,10 @@
         }
 
         state.validity[key] = true;
+        // If Zoho just validated and Vendor slot failed earlier only because it held a Dynamics file, re-validate Vendor slot
+        if (key === "zoho" && state.files.ven && state.validity.ven === false && !state.files.dyn && !state.files.sap.length) {
+          await validateSlot("ven");
+        }
         const warns = info.warnings || [];
         const msgParts = [`<div>${escHtml(info.summary)}</div>`];
         if (warns.length) {
@@ -1821,7 +1882,8 @@
         if (
           state.validity.sap !== false &&
           state.validity.dyn !== false &&
-          state.validity.ven !== false
+          state.validity.ven !== false &&
+          state.validity.zoho !== false
         ) {
           showError("");
         }
@@ -1843,13 +1905,18 @@
     }
 
     function allUploadsStructurallyValid() {
-      const hasOurBooks = state.files.sap.length > 0 || Boolean(state.files.dyn);
+      const hasOurBooks =
+        state.files.sap.length > 0 ||
+        Boolean(state.files.dyn) ||
+        (Boolean(state.files.zoho) && Boolean(state.files.ven) && state.venAsDynamic);
+      const hasVendor = Boolean(state.files.ven) || Boolean(state.files.zoho);
       return (
         hasOurBooks &&
-        Boolean(state.files.ven) &&
+        hasVendor &&
         state.validity.sap !== false &&
         state.validity.dyn !== false &&
-        state.validity.ven === true
+        (state.files.ven ? state.validity.ven === true : true) &&
+        (state.files.zoho ? state.validity.zoho === true : true)
       );
     }
 
@@ -1891,7 +1958,7 @@
           state.files[k] = file;
           $(m.row).classList.remove("hidden");
           $(m.name).textContent = `${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
-          if (k === "ven") {
+          if (k === "ven" || k === "zoho") {
             state.vendorOverride = { sheet_name: null, header_row: null, column_map: null, sign_mode: "auto", doc_type_overrides: {}, cn_keywords: [] };
             state.lastInspect = null;
           } else if (k === "dyn") {
@@ -1910,14 +1977,15 @@
       event.stopPropagation();
       const m = SLOT_META[key];
       state.files[key] = key === "sap" ? [] : null;
-      state.validity[key] = key === "dyn" ? true : null;
+      state.validity[key] = (key === "dyn" || key === "zoho") ? true : null;
       state.preflight = null;
       renderPreflight(null);
       $(m.inp).value = "";
       $(m.row).classList.add("hidden");
       if (key === "sap") renderSapChips();
       setSlotState(key, "neutral", m.defBadge, "");
-      if (key === "ven") {
+      if (key === "ven") state.venAsDynamic = false;
+      if (key === "ven" || key === "zoho") {
         state.vendorOverride = { sheet_name: null, header_row: null, column_map: null, sign_mode: "auto", doc_type_overrides: {}, cn_keywords: [] };
         state.lastInspect = null;
       } else if (key === "sap") {
@@ -1928,7 +1996,8 @@
       if (
         state.validity.sap !== false &&
         state.validity.dyn !== false &&
-        state.validity.ven !== false
+        state.validity.ven !== false &&
+        state.validity.zoho !== false
       ) {
         showError("");
       }
@@ -1936,15 +2005,17 @@
     };
 
     function updateActionButtons() {
-      $("btnInspectVendor").disabled = !state.files.ven;
+      $("btnInspectVendor").disabled = !getActiveVendorFile();
       const canVerify = allUploadsStructurallyValid();
       $("btnPreflight").disabled = !canVerify;
-      $("btnReconcile").disabled = !(canVerify && state.preflight && state.preflight.ready_to_reconcile);
+      const preflightBlocked = state.preflight && state.preflight.ready_to_reconcile === false;
+      $("btnReconcile").disabled = !(canVerify && !preflightBlocked);
     }
 
     setupDropzone("sap");
     setupDropzone("dyn");
     setupDropzone("ven");
+    setupDropzone("zoho");
 
     function buildConfig() {
       const useCutoff = $("cfgUseCutoff").checked;
@@ -2070,12 +2141,14 @@
     }
 
     async function runPreflightVerification() {
-      if (!state.files.sap.length && !state.files.dyn) {
+      const hasVenAsDyn = Boolean(state.files.zoho && state.files.ven && state.venAsDynamic && !state.files.dyn);
+      if (!state.files.sap.length && !state.files.dyn && !hasVenAsDyn) {
         showError("Please upload at least one 'Our Books' file (SAP or Dynamic / Tally).");
         return false;
       }
-      if (!state.files.ven) {
-        showError("Please upload the Vendor Statement file.");
+      const venFile = hasVenAsDyn ? state.files.zoho : getActiveVendorFile();
+      if (!venFile) {
+        showError("Please upload the Vendor Statement or Zoho Statement file.");
         return false;
       }
       if (!allUploadsStructurallyValid()) return false;
@@ -2086,7 +2159,8 @@
         const fd = new FormData();
         state.files.sap.forEach((f) => fd.append("sap_file", f));
         if (state.files.dyn) fd.append("dynamic_file", state.files.dyn);
-        fd.append("vendor_file", state.files.ven);
+        else if (hasVenAsDyn) fd.append("dynamic_file", state.files.ven);
+        fd.append("vendor_file", venFile);
         fd.append("config_json", JSON.stringify(buildConfig()));
 
         const res = await fetch("/api/preflight", { method: "POST", body: fd });
@@ -2120,16 +2194,18 @@
         cn_keywords: mp.cn_keywords || [],
       };
       showInfo(`Applied saved format profile "${mp.label}". Re-verifying...`);
-      await validateSlot("ven");
+      await validateSlot(getActiveVendorSlot());
     };
 
     async function runReconciliation() {
-      if (!state.files.sap.length && !state.files.dyn) {
+      const hasVenAsDyn = Boolean(state.files.zoho && state.files.ven && state.venAsDynamic && !state.files.dyn);
+      if (!state.files.sap.length && !state.files.dyn && !hasVenAsDyn) {
         showError("Please upload at least one 'Our Books' file (SAP or Dynamic / Tally).");
         return;
       }
-      if (!state.files.ven) {
-        showError("Please upload the Vendor Statement file.");
+      const venFile = hasVenAsDyn ? state.files.zoho : getActiveVendorFile();
+      if (!venFile) {
+        showError("Please upload the Vendor Statement or Zoho Statement file.");
         return;
       }
       if (!state.preflight) {
@@ -2151,7 +2227,8 @@
         const fd = new FormData();
         state.files.sap.forEach((f) => fd.append("sap_file", f));
         if (state.files.dyn) fd.append("dynamic_file", state.files.dyn);
-        fd.append("vendor_file", state.files.ven);
+        else if (hasVenAsDyn) fd.append("dynamic_file", state.files.ven);
+        fd.append("vendor_file", venFile);
         fd.append("config_json", JSON.stringify(buildConfig()));
 
         const res = await fetch("/api/reconcile", { method: "POST", body: fd });
@@ -2792,7 +2869,7 @@
     });
 
     $("btnReset").addEventListener("click", () => {
-      ["sap", "dyn", "ven"].forEach((k) => window.clearFile({ stopPropagation() { } }, k));
+      ["sap", "dyn", "ven", "zoho"].forEach((k) => window.clearFile({ stopPropagation() { } }, k));
       state.preflight = null;
       renderPreflight(null);
       state.lastResult = null;
@@ -2845,7 +2922,10 @@
 
     window.openMapper = async function (event, role = "ven") {
       if (event) event.stopPropagation();
-      const normRole = role === "dynamic" ? "dyn" : (role === "vendor" ? "ven" : role);
+      let normRole = role === "dynamic" ? "dyn" : (role === "vendor" ? "ven" : role);
+      if (normRole === "ven" && !state.files.ven && state.files.zoho) {
+        normRole = "zoho";
+      }
       const hasFile = normRole === "sap" ? state.files.sap.length > 0 : Boolean(state.files[normRole]);
       if (!hasFile) return;
 
@@ -2855,11 +2935,13 @@
         sap: "SAP / Tally Column & Type Mapping",
         dyn: "Tally / Dynamics Column & Type Mapping",
         ven: "Vendor Statement Column & Type Mapping",
+        zoho: "Zoho Statement Column & Type Mapping",
       };
       const subMap = {
         sap: "Adjust Sheet, Header Row, Column Roles, or Document Types for your SAP / Tally file.",
         dyn: "Adjust Sheet, Header Row, Column Roles, or Document Types for your Tally / Dynamics file.",
         ven: "Match your Vendor file's columns and voucher types below. You can save this setup as a reusable profile for next month.",
+        zoho: "Inspect or override columns and voucher types for your Zoho Statement.",
       };
       $("mapperModalTitle").textContent = titleMap[normRole] || titleMap.ven;
       $("mapperModalSub").textContent = subMap[normRole] || subMap.ven;

@@ -1060,6 +1060,100 @@ class TestVendorRecoFormats(unittest.TestCase):
         rs = build_reco_statement(our, ven)
         self.assertEqual(rs["variance_check"], 0.0)
 
+    def test_raw_6col_zoho_hoabl_vendor_statement_and_ui_slot(self):
+        # Dynamics Customer Ledger (Anika Industries / Seller books)
+        dyn_xlsx = _to_xlsx_bytes(
+            {
+                "Sheet1": [
+                    [
+                        "Posting Date", "Document Date", "Document Type", "Document No.",
+                        "Customer No.", "Customer Name", "Description", "Original Amount", "Amount",
+                    ],
+                    [
+                        "28-06-24", "28-06-24", "Invoice", "PSI-04-2425-0029",
+                        "C00122", "HOABL Impactum Land Private Limited", "Invoice PSI-04-2425-0029",
+                        1816976.0, 1816976.0,
+                    ],
+                    [
+                        "08-10-24", "08-10-24", "Payment", "PAY-001",
+                        "C00122", "HOABL Impactum Land Private Limited", "Bank Receipt",
+                        -1780636.0, -1780636.0,
+                    ],
+                    [
+                        "28-06-24", "28-06-24", "Credit Memo", "TDS-001",
+                        "C00122", "HOABL Impactum Land Private Limited", "TDS on PSI-04-2425-0029",
+                        -36340.0, -36340.0,
+                    ],
+                    [
+                        "19-02-25", "19-02-25", "Credit Memo", "PSM-09-2425-0037",
+                        "C00122", "HOABL Impactum Land Private Limited", "Credit Note",
+                        -765136.0, -765136.0,
+                    ],
+                    [
+                        "19-02-25", "19-02-25", "", "TDS-REV-001",
+                        "C00122", "HOABL Impactum Land Private Limited", "TDS Reversal PSM-09-2425-0037",
+                        13277.0, 13277.0,
+                    ],
+                    [
+                        "20-02-25", "20-02-25", "Invoice", "PSI-02-2425-0999",
+                        "C00122", "HOABL Impactum Land Private Limited", "Invoice PSI-02-2425-0999",
+                        1000000.0, 1000000.0,
+                    ],
+                ]
+            }
+        )
+
+        # Raw 6-column Zoho Books Vendor Statement (NO manual TYPE / invoice no. columns)
+        ven_xlsx = _to_xlsx_bytes(
+            {
+                "vendor_statement": [
+                    ["HOABL Impactum Lands\nAnika Industries Private Limited\nVendor Statement", None, None, None, None, None],
+                    ["", "", "Account Summary", "", "", ""],
+                    ["Opening Balance", "₹ 210.00", None, None, None, None],
+                    ["Billed Amount", "₹ 20,51,840.00", None, None, None, None],
+                    ["Amount Paid", "₹ 18,03,699.00", None, None, None, None],
+                    ["Balance Due", "₹ 2,48,351.00", None, None, None, None],
+                    [None, None, None, None, None, None],
+                    ["Date", "Transactions", "Details", "Amount", "Payments", "Balance"],
+                    ["", "Opening Balance", "", 210, "", 210],
+                    ["28/06/2024", "Bill", "PO-00344<div>PSI-04-2425-0029 - due on 28/06/2024</div>\n", 1816976, None, 1817186],
+                    ["28/06/2024", "Tax Withheld", "Bill Number - PSI-04-2425-0029", None, 36340, 1780846],
+                    ["08/10/2024", "Payment Made", "VPY-01623\n₹17,80,636.00 for payment of PSI-04-2425-0029", None, 1780636, 210],
+                    ["19/02/2025", "Credits", "PSM-09-2425-0037\n₹7,51,859.00 for payment of PSI-04-2425-0029", -765136, None, -764926],
+                    ["19/02/2025", "Tax Withheld", "Debit Note Number - PSM-09-2425-0037", None, -13277, -751649],
+                    ["20/02/2025", "Bill", "PSI-02-2425-0999 - due on 20/02/2025\n", 1000000, None, 248351],
+                    ["", "", "", "", "Balance Due", "₹ 2,48,351.00"],
+                ]
+            }
+        )
+
+        dyn = parse_dynamic_file(dyn_xlsx, "vendor_anika.xlsx")
+        keys = {e["ext_ref_key"] for e in dyn["entries"] if e.get("ext_ref_key")}
+        ven = parse_vendor_file(ven_xlsx, "P002_HOABL.xlsx", our_invoice_ref_keys=keys)
+
+        self.assertTrue(ven["summary"]["balance_check_ok"])
+        self.assertEqual(ven["summary"]["opening_balance"], -210.0)
+        cats = {e["vch_type"]: e["category"] for e in ven["entries"]}
+        self.assertEqual(cats["Bill"], "Invoice")
+        self.assertEqual(cats["Tax Withheld"], "TDS Journal")
+        self.assertEqual(cats["Payment Made"], "Payment")
+        self.assertEqual(cats["Credits"], "Credit/TDS Note")
+        bill_entry = next(e for e in ven["entries"] if e["vch_type"] == "Bill")
+        self.assertEqual(bill_entry["primary_ref"], "PSI-04-2425-0029")
+
+        our = combine_our_books(None, dyn)
+        reco = reconcile_ledgers(our, ven)
+        self.assertEqual(reco["summary"]["unexplained_variance"], 0.0)
+        rs = build_reco_statement(our, ven)
+        self.assertEqual(rs["variance_check"], 0.0)
+
+        # Verify dedicated Zoho HOABL UI upload slot exists in static/index.html
+        with open("static/index.html", "r", encoding="utf-8") as fh:
+            html = fh.read()
+        self.assertIn('id="dzZoho"', html)
+        self.assertIn('id="fileZoho"', html)
+        self.assertIn('setupDropzone("zoho")', html)
+
 
 if __name__ == "__main__":
     unittest.main()

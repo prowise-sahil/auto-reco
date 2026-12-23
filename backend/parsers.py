@@ -1447,7 +1447,7 @@ def _auto_detect_vendor_columns(headers: list[str], data_rows: list[list[str]]) 
     )
     col_vch_type = _find_col(
         headers,
-        ["Vch Type", "Voucher Type", "Document Type", "Transaction Type", "Txn Type", "Doc Type", "Type"],
+        ["Vch Type", "Voucher Type", "Document Type", "Transaction Type", "Txn Type", "Transactions", "Doc Type", "Type"],
     )
     col_vch_no = _find_col(
         headers,
@@ -1590,7 +1590,7 @@ def _determine_sign_mode(
             k in vt_raw
             for k in (
                 "receipt", "rcpt", "payment", "credit", "debit note", "debit memo",
-                "reversal", "return", "adjust", "tds", "journal", "jv",
+                "reversal", "return", "adjust", "tds", "withheld", "withholding", "journal", "jv",
             )
         )
         is_invoice_type = (
@@ -1598,6 +1598,7 @@ def _determine_sign_mode(
             and "receipt" not in vt
             and "credit" not in vt_raw
             and "adjust" not in vt_raw
+            and "withheld" not in vt_raw
         )
         if is_invoice_type:
             if dr > 0 and cr == 0:
@@ -1608,10 +1609,10 @@ def _determine_sign_mode(
         if any(
             k in vt
             for k in (
-                "receipt", "rcpt", "payment", "bank", "tds", "neft", "rtgs",
+                "receipt", "rcpt", "payment", "bank", "tds", "withheld", "withholding", "neft", "rtgs",
                 "credit memo", "credit note", "reversal",
             )
-        ) or vt_raw.strip() == "credit":
+        ) or vt_raw.strip() in {"credit", "credits"}:
             if cr > 0 and dr == 0:
                 rcpt_cr += 1
             elif dr > 0 and cr == 0:
@@ -1653,7 +1654,7 @@ def _determine_sign_mode(
 
 
 _CN_EXACT_TOKENS = {
-    "credit", "credit note", "credit memo", "cr note", "cr memo", "cn",
+    "credit", "credits", "credit note", "credit memo", "cr note", "cr memo", "cn",
     "debit note", "debit memo", "dr note", "dn", "sales return", "reversal", "rebate",
 }
 _CN_FUZZY_PROTOS = ("credit note", "credit memo", "credit", "debit note", "debit memo", "sales return", "reversal", "rebate")
@@ -1666,6 +1667,10 @@ def _fuzzy_classify_vendor_vtype(vtype_raw: str, particulars: str) -> str | None
     vt_norm = _norm_header(vtype_raw)
     vt_words = set(vt_norm.split())
     combined = f"{vt_norm} {_norm_header(particulars)}".strip()
+
+    # 0. TDS / Tax Withheld (Zoho uses "Tax Withheld")
+    if any(k in vt_norm for k in ("tax withheld", "withholding", "tds")):
+        return "TDS Journal"
 
     # 1. Credit / Debit Note / Reversal (check standalone 'credit' or phrases before Invoice/Payment!)
     if (
@@ -1724,7 +1729,7 @@ def parse_vendor_file(
             [
                 ["date", "dt", "txn date", "voucher date", "bill date", "inv date"],
                 ["particulars", "narration", "description", "details", "remarks"],
-                ["vch type", "voucher type", "document type", "type", "doc type"],
+                ["vch type", "voucher type", "document type", "transactions", "type", "doc type"],
                 ["vch no", "voucher no", "invoice no", "inv no", "bill no", "reference", "ref"],
                 ["debit", "dr", "sales", "bill amount", "amount"],
                 ["credit", "cr", "receipt", "payment", "payments", "amount"],
@@ -1747,9 +1752,11 @@ def parse_vendor_file(
                 f"('Amount in Local Currency'). Please upload this file in the SAP slot."
             )
         if (
-            ("external document no" in hdr_norm or "external doc no" in hdr_norm)
-            and "original amount" in hdr_norm
-            and "vendor no" in hdr_norm
+            "original amount" in hdr_norm
+            and (
+                ("vendor no" in hdr_norm and ("external document no" in hdr_norm or "external doc no" in hdr_norm))
+                or ("customer no" in hdr_norm and ("document no" in hdr_norm or "document type" in hdr_norm))
+            )
         ):
             raise ValueError(
                 f"Wrong file uploaded for Vendor ('{filename}'): this looks like a Microsoft Dynamics export "
@@ -1844,6 +1851,33 @@ def parse_vendor_file(
         ref = _get(row, "ref")
         alt_ref = _get(row, "alt_ref")
         cn_ref_raw = _get(row, "credit_note_ref")
+
+        # Zoho Vendor Statement embeds invoice/payment/credit refs inside Details when no Vch No/Ref column exists
+        if not vno and not ref and part and vtype_lower:
+            m_due = re.sub(r"\s*-\s*due on\s+\d{1,2}[/-]\d{1,2}[/-]\d{2,4}.*$", "", part, flags=re.IGNORECASE).strip()
+            m_bill_num = re.match(r"^(?:bill|debit note|credit note)\s*number\s*[-:]\s*(.+)$", part.strip(), flags=re.IGNORECASE)
+            if m_bill_num:
+                ref = m_bill_num.group(1).strip()
+            elif vtype_lower in {"bill", "invoice"}:
+                bill_toks = extract_invoice_tokens(m_due)
+                non_po = [tk for tk in bill_toks if not tk.upper().startswith(("PO-", "PO/"))]
+                if non_po:
+                    vno = non_po[-1]
+                    po_toks = [tk for tk in bill_toks if tk.upper().startswith(("PO-", "PO/"))]
+                    if po_toks:
+                        ref = po_toks[0]
+                elif bill_toks:
+                    vno = bill_toks[-1]
+            elif vtype_lower in {"credits", "credit", "credit note", "payment made", "payment"}:
+                first_line = part.splitlines()[0].strip()
+                first_toks = extract_invoice_tokens(first_line)
+                if first_toks:
+                    vno = first_toks[0]
+                rest_lines = " ".join(part.splitlines()[1:]).strip()
+                if rest_lines:
+                    rest_toks = extract_invoice_tokens(rest_lines)
+                    if len(rest_toks) == 1:
+                        ref = rest_toks[0]
 
         dr_val, dr_tag = parse_number_with_tag(_get(row, "debit"))
         cr_val, cr_tag = parse_number_with_tag(_get(row, "credit"))
@@ -2074,6 +2108,7 @@ def parse_vendor_file(
         if vt_key
         and (
             "tds" in vt_key.lower()
+            or "withheld" in vt_key.lower()
             or "withholding" in vt_key.lower()
             or ("adjust" in vt_key.lower() and st["tds_match"] >= max(1, st["count"] // 4))
         )
