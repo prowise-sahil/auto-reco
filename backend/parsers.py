@@ -815,8 +815,8 @@ def parse_dynamic_file(
     col_ext_ref = _find_col(
         headers, ["External Document No.", "External Document No", "External Doc No", "Reference"]
     )
-    col_vendor_no = _find_col(headers, ["Vendor No.", "Vendor No"])
-    col_vendor_name = _find_col(headers, ["Vendor Name", "Name"])
+    col_vendor_no = _find_col(headers, ["Vendor No.", "Vendor No", "Customer No.", "Customer No"])
+    col_vendor_name = _find_col(headers, ["Vendor Name", "Customer Name", "Name"])
     col_desc = _find_col(headers, ["Description", "Narration", "Particulars"])
     col_amt = _find_col(headers, ["Amount", "Amount (LCY)", "Original Amount"])
     col_rem_amt = _find_col(headers, ["Remaining Amount", "Remaining Amt. (LCY)"])
@@ -830,14 +830,22 @@ def parse_dynamic_file(
         cand_tds = _find_col(headers, ["tds", "TDS Amount", "TDS Amt", "Withholding Tax Amt", "Withholding Tax Amount"])
         if cand_tds is not None:
             norm_tds_hdr = _norm_header(headers[cand_tds])
-            # Do not mistake metadata columns like "TDS Section Code" / "TDS Type" for monetary TDS!
-            if not any(bad in norm_tds_hdr.split() for bad in ("code", "section", "type", "rate", "category")):
+            # Do not mistake metadata/date columns like "TDS Section Code", "TDS Type", or "TDS Certificate Rcpt Date" for monetary TDS!
+            if not any(bad in norm_tds_hdr.split() for bad in ("code", "section", "type", "rate", "category", "date", "no", "number")):
                 col_tds = cand_tds
     col_pay_ref = _find_col(headers, ["Payment Reference", "Payment Ref"])
     col_entry_no = _find_col(headers, ["Entry No.", "Entry No"])
 
     # Wrong-file detection & essential column validation for Microsoft Dynamics
     hdr_norm = {_norm_header(h) for h in headers if h.strip()}
+    is_customer_ledger = (
+        ("customer no" in hdr_norm or "customer name" in hdr_norm)
+        and "vendor no" not in hdr_norm
+        and "vendor name" not in hdr_norm
+    )
+    if col_ext_ref is None and is_customer_ledger and col_doc_no is not None:
+        # Dynamics Customer Ledger Entries store the invoice key in Document No. (no External Document No. column)
+        col_ext_ref = col_doc_no
     if (
         "amount in local currency" in hdr_norm
         or "for it" in hdr_norm
@@ -946,7 +954,10 @@ def parse_dynamic_file(
         dn = _get(row, col_doc_no)
         dt_val = _get(row, col_doc_type).lower()
         if dn and (not dt_val or dt_val in {"jv", "journal", "general journal"}):
-            jv_sums[dn] = round(jv_sums.get(dn, 0.0) + parse_number(_get(row, col_amt)), 2)
+            raw_jv_amt = parse_number(_get(row, col_amt))
+            if is_customer_ledger:
+                raw_jv_amt = -raw_jv_amt
+            jv_sums[dn] = round(jv_sums.get(dn, 0.0) + raw_jv_amt, 2)
             jv_counts[dn] = jv_counts.get(dn, 0) + 1
 
     blank_jv_count = 0
@@ -971,6 +982,11 @@ def parse_dynamic_file(
         amt = parse_number(_get(row, col_amt))
         tds_val = abs(parse_number(_get(row, col_tds)))
         rem_amt = parse_number(_get(row, col_rem_amt))
+        if is_customer_ledger:
+            # Customer Ledger (AR) uses positive amounts for Invoices and negative for Payments/Credit Memos;
+            # normalize to canonical AP polarity (Invoice < 0, Payment/Credit Note > 0) for reconciliation.
+            amt = -amt
+            rem_amt = -rem_amt
         ext_ref = _get(row, col_ext_ref)
         desc = _get(row, col_desc)
 
@@ -1486,6 +1502,11 @@ def _auto_detect_vendor_columns(headers: list[str], data_rows: list[list[str]]) 
     col_amount = None
     if col_debit is None and col_credit is None:
         col_amount = _find_col(headers, ["Amount", "Net Amount", "Value", "Total", "Txn Amount"])
+    elif col_debit is None and col_credit is not None:
+        # Handle statements with "Amount" (billed/invoices) + "Payments" (receipts/TDS)
+        cand_amt = _find_col(headers, ["Amount", "Billed Amount", "Invoice Value", "Bill Value"])
+        if cand_amt is not None and cand_amt != col_credit:
+            col_debit = cand_amt
     col_tds = _find_col(headers, ["TDS", "WHT", "TDS Amount", "Withholding Tax"])
     col_cn = _find_col(
         headers,
@@ -1699,10 +1720,10 @@ def parse_vendor_file(
             [
                 ["date", "dt", "txn date", "voucher date", "bill date", "inv date"],
                 ["particulars", "narration", "description", "details", "remarks"],
-                ["vch type", "voucher type", "type", "doc type"],
+                ["vch type", "voucher type", "document type", "type", "doc type"],
                 ["vch no", "voucher no", "invoice no", "inv no", "bill no", "reference", "ref"],
-                ["debit", "dr", "sales", "bill amount"],
-                ["credit", "cr", "receipt", "payment", "amount"],
+                ["debit", "dr", "sales", "bill amount", "amount"],
+                ["credit", "cr", "receipt", "payment", "payments", "amount"],
             ],
             max_scan=60,
         )
@@ -1811,7 +1832,10 @@ def parse_vendor_file(
                 part = f"{part_raw} {part_extra}".strip()
         else:
             part = part_raw
+        if "<" in part and ">" in part:
+            part = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", part)).strip()
         vtype = _get(row, "vch_type")
+        vtype_lower = vtype.lower()
         vno = _get(row, "vch_no")
         ref = _get(row, "ref")
         alt_ref = _get(row, "alt_ref")
@@ -1826,17 +1850,37 @@ def parse_vendor_file(
         part_lower = part.lower()
         row_join_lower = " ".join(c for c in row if c.strip()).lower()
 
-        # 1. Detect Opening Balance row
-        if "opening balance" in part_lower or "opening bal" in part_lower or "b/f" in part_lower:
+        # 1. Detect Opening Balance row (check Particulars or Document/Vch Type)
+        if (
+            "opening balance" in part_lower
+            or "opening bal" in part_lower
+            or "b/f" in part_lower
+            or "opening balance" in vtype_lower
+            or "opening bal" in vtype_lower
+        ):
             opening_raw = (dr_val, cr_val, amt_val, drcr_tag or dr_tag or cr_tag or amt_tag)
             in_details_block = False
             continue
 
-        # 2. Detect Closing Balance row
-        if "closing balance" in part_lower or "closing bal" in part_lower or "c/f" in part_lower:
+        # 2. Detect Closing Balance / Balance Due row
+        if (
+            "closing balance" in part_lower
+            or "closing bal" in part_lower
+            or "c/f" in part_lower
+            or (not row_date and not vtype and "balance due" in row_join_lower)
+        ):
             raw_bal = max(abs(dr_val), abs(cr_val), abs(amt_val))
             if raw_bal == 0 and ref:
                 raw_bal = abs(parse_number(ref))
+            if raw_bal == 0 and "balance due" in row_join_lower:
+                for c_idx, cell_v in enumerate(row):
+                    if "balance due" in cell_v.lower():
+                        for nxt in row[c_idx + 1 :]:
+                            nv = abs(parse_number(nxt))
+                            if nv > 0:
+                                raw_bal = nv
+                                break
+                        break
             # In Tally T-account, Dr closing balance sits in Credit column with "Dr" indicator
             if drcr_tag == "DR" or (cr_val > 0 and dr_val == 0 and drcr_tag != "CR"):
                 closing_balance_reported = raw_bal

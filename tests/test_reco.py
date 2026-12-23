@@ -974,6 +974,92 @@ class TestVendorRecoFormats(unittest.TestCase):
         self.assertEqual(pay_rows[4]["our_pay"], 0.0)
         self.assertEqual(pay_rows[4]["ven_pay"], -500.0)
 
+    def test_zoho_amount_payments_vendor_statement_format(self) -> None:
+        # Matches statements with Account Summary header, "Amount" + "Payments" columns,
+        # Excel serial dates, HTML <div> in Details, negative Credit note & TDS reversal,
+        # Opening Balance in Document type, and "Balance Due" footer.
+        ven_xlsx = _to_xlsx_bytes(
+            {
+                "Sheet1": [
+                    ["Vendor Statement From 01/04/2024 To 26/11/2026"],
+                    ["", "", "Account Summary"],
+                    ["Opening Balance", "₹ 210.00"],
+                    ["Billed Amount", "₹ 10,51,840.00"],
+                    ["Amount Paid", "₹ 10,52,050.00"],
+                    ["Balance Due", "₹ 0.00"],
+                    [],
+                    ["Date", "Document type", "Details", "Amount", "Payments", "Balance", "TYPE", "invoice no."],
+                    ["", "Opening Balance", "", 210, "", 210, "", ""],
+                    ["28/06/2024", "Invoice", "PO-00344<div>PSI-04-2425-0029 - due on 28/06/2024</div>", 1816976, "", 1817186, "INVOICE", "PSI-04-2425-0029"],
+                    ["28/06/2024", "TDS", "Bill Number - PSI-04-2425-0029", "", 36340, 1780846, "TDS", ""],
+                    [45514, "Payment", "VPY-01623\n₹210.00 for payment of PSI-02-2324-0747", "", 1000000, 780846, "PAYMENT", ""],
+                    ["19/02/2025", "Credit note", "PSM-09-2425-0037\n₹7,51,859.00 for payment of PSI-04-2425-0029", -765136, "", 15710, "CR NOTE", ""],
+                    ["19/02/2025", "TDS", "Debit Note Number - PSM-09-2425-0037", "", -13277, 28987, "TDS", ""],
+                    ["", "", "", "", "Balance Due", "₹ 28,987.00", "", ""],
+                ]
+            }
+        )
+
+        parsed = parse_vendor_file(ven_xlsx, "zoho_vendor.xlsx")
+        self.assertEqual(parsed["summary"]["count"], 5)
+        self.assertEqual(parsed["sign_mode"], "vendor_ar")
+        self.assertAlmostEqual(parsed["summary"]["opening_balance"], -210.0, places=2)
+        self.assertTrue(parsed["summary"]["balance_check_ok"])
+        self.assertAlmostEqual(parsed["summary"]["closing_balance_reported"], 28987.0, places=2)
+
+        cats = [e["category"] for e in parsed["entries"]]
+        self.assertEqual(cats, ["Invoice", "TDS Journal", "Payment", "Credit/TDS Note", "TDS Journal"])
+        self.assertEqual(parsed["entries"][0]["vch_no"], "PSI-04-2425-0029")
+        self.assertNotIn("<div>", parsed["entries"][0]["particulars"])
+        self.assertEqual(parsed["entries"][2]["date"], "2024-08-10")  # Excel serial 45514
+
+    def test_dynamics_customer_ledger_and_zoho_vendor_reconciliation(self) -> None:
+        # Dynamics Customer Ledger Entries: uses Customer No./Customer Name, Document No. (no External Document No.),
+        # and positive AR Invoice amounts, matched against a Zoho-style Vendor Statement.
+        dyn_xlsx = _to_xlsx_bytes(
+            {
+                "Sheet1": [
+                    ["Posting Date", "Document Date", "Document Type", "Document No.", "Customer No.", "Customer Name", "Description", "Original Amount", "Amount", "Remaining Amount"],
+                    ["28-06-24", "28-06-24", "Invoice", "PSI-04-2425-0029", "C00122", "HOABL Impactum Land Private Limited", "Invoice SI-04-2425-0027", "1,816,976.00", "1,816,976.00", "1,816,976.00"],
+                    ["28-06-24", "28-06-24", "Invoice", "PSI-04-2425-0706", "C00122", "HOABL Impactum Land Private Limited", "Invoice SI-04-2425-0680", "64,321.00", "64,321.00", "64,321.00"],
+                    ["31-07-24", "31-07-24", "Invoice", "PSI-07-2425-0517", "C00122", "HOABL Impactum Land Private Limited", "Invoice SI-07-2425-0501", "68,440.00", "68,440.00", "68,440.00"],
+                    ["31-07-24", "31-07-24", "Invoice", "PSI-07-2425-0577", "C00122", "HOABL Impactum Land Private Limited", "Invoice SI-07-2425-0560", "47,200.00", "47,200.00", "47,200.00"],
+                ]
+            }
+        )
+        ven_xlsx = _to_xlsx_bytes(
+            {
+                "Sheet1": [
+                    ["Vendor Statement From 01/04/2024 To 31/03/2025"],
+                    ["Date", "Document type", "Details", "Amount", "Payments", "Balance", "TYPE", "invoice no."],
+                    ["28/06/2024", "Invoice", "PO-00344<div>PSI-04-2425-0029</div>", 1816976, "", 1816976, "INVOICE", "PSI-04-2425-0029"],
+                    ["28/06/2024", "Invoice", "PSI-04-2425-0706", 64321, "", 1881297, "INVOICE", "PSI-04-2425-0706"],
+                    ["31/07/2024", "Invoice", "PSI-07-2425-0517", 68440, "", 1949737, "INVOICE", "PSI-07-2425-0517"],
+                    ["31/07/2024", "Invoice", "PSI-07-2425-0577", 47200, "", 1996937, "INVOICE", "PSI-07-2425-0577"],
+                    ["10/08/2024", "Payment", "VPY-01623", "", 1000000, 996937, "PAYMENT", ""],
+                    ["19/02/2025", "Credit note", "PSM-09-2425-0037", -765136, "", 231801, "CR NOTE", ""],
+                    ["", "", "", "", "Balance Due", "₹ 2,31,801.00", "", ""],
+                ]
+            }
+        )
+
+        dyn = parse_dynamic_file(dyn_xlsx, "vendor_customer_ledger.xlsx")
+        self.assertEqual(len(dyn["entries"]), 4)
+        self.assertEqual(dyn["entries"][0]["vendor_name"], "HOABL Impactum Land Private Limited")
+        self.assertEqual(dyn["entries"][0]["ext_ref_key"], "PSI0424250029")
+        self.assertEqual(dyn["entries"][0]["net_amount"], -1816976.0)
+
+        keys = {e["ext_ref_key"] for e in dyn["entries"] if e.get("ext_ref_key")}
+        ven = parse_vendor_file(ven_xlsx, "hoabl_zoho.xlsx", our_invoice_ref_keys=keys)
+        our = combine_our_books(None, dyn)
+        reco = reconcile_ledgers(our, ven)
+
+        self.assertEqual(reco["summary"]["status_counts"].get("Matched"), 4)
+        self.assertEqual(reco["summary"]["unexplained_variance"], 0.0)
+
+        rs = build_reco_statement(our, ven)
+        self.assertEqual(rs["variance_check"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
