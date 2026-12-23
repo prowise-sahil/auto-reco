@@ -1270,9 +1270,12 @@ def combine_our_books(
     sap_parsed: dict[str, Any] | None = None,
     dyn_parsed: dict[str, Any] | None = None,
     dedupe_cross_file_exact: bool = True,
+    zoho_parsed: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Combine Dynamic/Tally + Filtered SAP (either or both) into a single clean ledger."""
+    """Combine Dynamic/Tally + Zoho + Filtered SAP (any subset) into a single clean ledger."""
     dyn_entries = list(dyn_parsed["entries"]) if dyn_parsed else []
+    zoho_entries = list(zoho_parsed["entries"]) if zoho_parsed else []
+    other_our_entries = dyn_entries + zoho_entries
     sap_kept = list(sap_parsed["kept"]) if sap_parsed else []
     sap_excl = list(sap_parsed["excluded"]) if sap_parsed else []
     sap_fb = sap_parsed["filter_breakdown"] if sap_parsed else {}
@@ -1280,25 +1283,25 @@ def combine_our_books(
     cross_dupes: list[dict[str, Any]] = []
     final_sap: list[dict[str, Any]] = []
 
-    if dedupe_cross_file_exact and dyn_entries:
-        # Index Dynamics invoices/docs with non-empty ext_ref_key
-        dyn_sigs = {
+    if dedupe_cross_file_exact and other_our_entries:
+        # Index Dynamics/Zoho invoices/docs with non-empty ext_ref_key
+        other_sigs = {
             (e["ext_ref_key"], round(e["net_amount"], 2), e["doc_date"])
-            for e in dyn_entries
+            for e in other_our_entries
             if e["ext_ref_key"]
         }
         for s in sap_kept:
             sig = (s["ext_ref_key"], round(s["net_amount"], 2), s["doc_date"])
-            if s["ext_ref_key"] and sig in dyn_sigs:
+            if s["ext_ref_key"] and sig in other_sigs:
                 s_copy = dict(s)
-                s_copy["filter_reason"] = "Exact match already in Dynamic file"
+                s_copy["filter_reason"] = "Exact match already in Dynamic/Zoho file"
                 cross_dupes.append(s_copy)
             else:
                 final_sap.append(s)
     else:
         final_sap = sap_kept
 
-    combined = dyn_entries + final_sap
+    combined = other_our_entries + final_sap
     combined.sort(key=lambda x: (x["doc_date"] or x["posting_date"] or "9999-99-99", x["source"], x["doc_no"]))
 
     all_excluded = sap_excl + cross_dupes
@@ -1318,6 +1321,8 @@ def combine_our_books(
             "sap_file_count": sap_parsed.get("file_count", 1) if sap_parsed else 0,
             "dynamic_count": len(dyn_entries),
             "dynamic_total": round(sum(x["net_amount"] for x in dyn_entries), 2),
+            "zoho_count": len(zoho_entries),
+            "zoho_total": round(sum(x["net_amount"] for x in zoho_entries), 2),
             "sap_raw_count": sap_parsed["raw_valid_count"] if sap_parsed else 0,
             "sap_excluded_count": len(all_excluded),
             "sap_kept_count": len(final_sap),
@@ -1755,10 +1760,8 @@ def parse_vendor_file(
             )
         if (
             "original amount" in hdr_norm
-            and (
-                ("vendor no" in hdr_norm and ("external document no" in hdr_norm or "external doc no" in hdr_norm))
-                or ("customer no" in hdr_norm and ("document no" in hdr_norm or "document type" in hdr_norm))
-            )
+            and "vendor no" in hdr_norm
+            and ("external document no" in hdr_norm or "external doc no" in hdr_norm)
         ):
             raise ValueError(
                 f"Wrong file uploaded for Vendor ('{filename}'): this looks like a Microsoft Dynamics export "
@@ -2358,4 +2361,97 @@ def parse_vendor_file(
         "raw_preview": preview_rows,
         "warnings": ven_warnings,
         "validation_errors": validation_errors,
+    }
+
+
+def parse_zoho_as_our_books(
+    file_bytes: bytes,
+    filename: str = "zoho.xlsx",
+    sheet_name: str | None = None,
+    header_row_override: int | None = None,
+    column_map_override: dict[str, int | None] | None = None,
+    doc_type_overrides: dict[str, str] | None = None,
+    sign_mode: str = "auto",
+    cn_keywords: list[str] | None = None,
+) -> dict[str, Any]:
+    """Parse a Zoho Vendor Statement export as Our Books (AP ledger) in canonical format."""
+    parsed = parse_vendor_file(
+        file_bytes,
+        filename,
+        sheet_name=sheet_name,
+        header_row_override=header_row_override,
+        column_map_override=column_map_override,
+        sign_mode=sign_mode or "auto",
+        strict=False,
+        doc_type_overrides=doc_type_overrides,
+        cn_keywords=cn_keywords,
+    )
+    meta = parsed.get("metadata", {})
+    vsum = parsed.get("summary", {})
+    party_lbl = meta.get("party_name") or meta.get("vendor_name") or ""
+
+    our_entries: list[dict[str, Any]] = []
+    for v in parsed["entries"]:
+        cat = "Credit/TDS Note" if v["category"] in {"TDS Journal", "Credit/TDS Note"} else v["category"]
+        ext_ref_raw = v.get("vch_no") or v.get("ref") or ""
+        ext_ref_key = v.get("primary_ref_key") or normalize_ref_key(ext_ref_raw)
+        doc_no = v.get("vch_no") or f"ZOHO-{v['row_number']}"
+        amt = round(float(v["net_amount"]), 2)
+        tds_amt = amt if v["category"] == "TDS Journal" and amt > 0 else 0.0
+        our_entries.append(
+            {
+                "id": f"ZOHO-{v['row_number']}",
+                "source": "Zoho",
+                "row_number": v["row_number"],
+                "doc_type": v.get("vch_type") or "",
+                "category": cat,
+                "doc_no": doc_no,
+                "invoice_ref": v.get("vch_no") or "",
+                "ext_ref": normalize_ref_strict(ext_ref_raw),
+                "ext_ref_key": ext_ref_key,
+                "posting_date": v.get("date") or "",
+                "doc_date": v.get("date") or "",
+                "net_amount": amt,
+                "wht_raw": tds_amt,
+                "tds_amount": tds_amt,
+                "gross_amount": amt,
+                "clearing_doc": "",
+                "clearing_date": "",
+                "payment_ref": v.get("ref") or "",
+                "text": v.get("particulars") or "",
+                "for_it": v.get("vch_type") or "",
+                "vendor_name": party_lbl,
+                "supplier_code": "",
+                "open_flag": "",
+                "remaining_amount": amt,
+                "tokens": v.get("tokens") or extract_invoice_tokens(f"{ext_ref_raw} {v.get('particulars') or ''}"),
+                "filter_reason": "",
+            }
+        )
+
+    return {
+        "filename": parsed["filename"],
+        "source_type": "Zoho",
+        "format": parsed["format"],
+        "sheets": parsed["sheets"],
+        "selected_sheet": parsed["selected_sheet"],
+        "header_row": parsed["header_row"],
+        "headers": parsed["headers"],
+        "column_map": parsed["column_map"],
+        "sign_mode": "our_ap",
+        "doc_type_breakdown": _build_our_books_doc_type_breakdown(our_entries),
+        "raw_preview": parsed["raw_preview"],
+        "entries": our_entries,
+        "count": len(our_entries),
+        "total": round(sum(x["net_amount"] for x in our_entries), 2),
+        "tds_column": None,
+        "tds_total": round(sum(x["tds_amount"] for x in our_entries), 2),
+        "blank_jv_count": 0,
+        "metadata": meta,
+        "opening_balance": vsum.get("opening_balance", 0.0),
+        "closing_balance_our_sign": vsum.get("closing_balance_our_sign"),
+        "balance_check_ok": vsum.get("balance_check_ok"),
+        "balance_check_diff": vsum.get("balance_check_diff"),
+        "validation_errors": parsed.get("validation_errors", []),
+        "warnings": parsed.get("warnings", []),
     }

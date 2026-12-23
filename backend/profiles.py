@@ -96,6 +96,7 @@ def build_preflight_report(
     dyn_parsed: dict[str, Any] | None,
     combined: dict[str, Any],
     vendor_parsed: dict[str, Any],
+    zoho_parsed: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build Stage-1 semantic verification report checked before running reconciliation."""
     blocking_issues: list[str] = list(vendor_parsed.get("validation_errors", []))
@@ -121,6 +122,9 @@ def build_preflight_report(
         src_lbl = dyn_parsed.get("source_type", "Dynamic")
         for w in dyn_parsed.get("warnings", []):
             review_items.append(f"{src_lbl}: {w}")
+    if zoho_parsed:
+        for w in zoho_parsed.get("warnings", []):
+            review_items.append(f"Zoho: {w}")
     for w in vendor_parsed.get("warnings", []):
         review_items.append(f"Vendor: {w}")
 
@@ -168,6 +172,14 @@ def build_preflight_report(
             "tds_column": dyn_parsed.get("tds_column") if dyn_parsed else None,
             "tds_total": dyn_parsed.get("tds_total", 0.0) if dyn_parsed else 0.0,
             "blank_jv_count": dyn_parsed.get("blank_jv_count", 0) if dyn_parsed else 0,
+        },
+        "zoho_check": {
+            "present": bool(zoho_parsed),
+            "source_type": "Zoho" if zoho_parsed else None,
+            "filename": zoho_parsed["filename"] if zoho_parsed else None,
+            "count": comb_sum.get("zoho_count", 0),
+            "total": comb_sum.get("zoho_total", 0.0),
+            "tds_total": zoho_parsed.get("tds_total", 0.0) if zoho_parsed else 0.0,
         },
         "vendor_check": {
             "filename": vendor_parsed["filename"],

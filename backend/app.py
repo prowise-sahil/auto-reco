@@ -22,6 +22,7 @@ from .parsers import (
     parse_sap_file,
     parse_sap_files,
     parse_vendor_file,
+    parse_zoho_as_our_books,
 )
 from .profiles import (
     build_preflight_report,
@@ -158,9 +159,17 @@ async def _parse_inputs_bundle(
     ven_bytes_name: tuple[bytes, str],
     cfg: dict[str, Any],
     strict_vendor: bool = True,
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any], dict[str, Any]]:
+    zoho_bytes_name: tuple[bytes, str] | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None, dict[str, Any], dict[str, Any]]:
     """Shared parser orchestration for both /api/preflight and /api/reconcile."""
     ckey = _bundle_cache_key(sap_items, dyn_bytes_name, ven_bytes_name, cfg)
+    if zoho_bytes_name is not None:
+        zh = hashlib.sha256(ckey.encode("utf-8"))
+        zh.update(b"|ZOHO|")
+        zh.update(zoho_bytes_name[1].encode("utf-8", errors="ignore"))
+        zh.update(zoho_bytes_name[0])
+        zh.update(json.dumps({k: cfg.get(k) for k in ("zoho_sheet_name", "zoho_header_row", "zoho_column_map", "zoho_doc_type_overrides", "zoho_sign_mode", "zoho_cn_keywords")}, sort_keys=True, default=str).encode("utf-8"))
+        ckey = zh.hexdigest()
     cached = _PARSED_BUNDLE_CACHE.get(ckey)
     if cached is not None:
         _PARSED_BUNDLE_CACHE.move_to_end(ckey)
@@ -199,10 +208,24 @@ async def _parse_inputs_bundle(
             cn_keywords=cfg.get("dynamic_cn_keywords"),
         )
 
+    zoho_parsed = None
+    if zoho_bytes_name is not None:
+        zoho_parsed = parse_zoho_as_our_books(
+            zoho_bytes_name[0],
+            zoho_bytes_name[1],
+            sheet_name=cfg.get("zoho_sheet_name"),
+            header_row_override=cfg.get("zoho_header_row"),
+            column_map_override=cfg.get("zoho_column_map"),
+            doc_type_overrides=cfg.get("zoho_doc_type_overrides"),
+            sign_mode=cfg.get("zoho_sign_mode", "auto"),
+            cn_keywords=cfg.get("zoho_cn_keywords"),
+        )
+
     combined = combine_our_books(
         sap_parsed,
         dyn_parsed,
         dedupe_cross_file_exact=bool(cfg.get("dedupe_cross_file_exact", True)),
+        zoho_parsed=zoho_parsed,
     )
 
     our_inv_refs = {
@@ -223,7 +246,7 @@ async def _parse_inputs_bundle(
         doc_type_overrides=cfg.get("vendor_doc_type_overrides"),
         cn_keywords=cfg.get("vendor_cn_keywords"),
     )
-    bundle = (sap_parsed, dyn_parsed, combined, vendor_parsed)
+    bundle = (sap_parsed, dyn_parsed, zoho_parsed, combined, vendor_parsed)
     if not vendor_parsed.get("validation_errors"):
         _PARSED_BUNDLE_CACHE[ckey] = bundle
         while len(_PARSED_BUNDLE_CACHE) > 6:
@@ -346,6 +369,40 @@ async def validate_uploaded_file(
                 }
             )
 
+        if role_norm == "zoho":
+            parsed = parse_zoho_as_our_books(
+                raw_bytes,
+                fname,
+                sheet_name=cfg.get("zoho_sheet_name"),
+                header_row_override=cfg.get("zoho_header_row"),
+                column_map_override=cfg.get("zoho_column_map"),
+                doc_type_overrides=cfg.get("zoho_doc_type_overrides"),
+                sign_mode=cfg.get("zoho_sign_mode", "auto"),
+                cn_keywords=cfg.get("zoho_cn_keywords"),
+            )
+            if parsed.get("validation_errors"):
+                raise ValueError(" ; ".join(parsed["validation_errors"]))
+            bal_note = (
+                " • Balance Check PASS"
+                if parsed.get("balance_check_ok") is True
+                else (" • Check Closing Balance" if parsed.get("balance_check_ok") is False else "")
+            )
+            return JSONResponse(
+                {
+                    "valid": True,
+                    "role": "zoho",
+                    "summary": f"[Zoho] {parsed['count']} rows • Net {parsed['total']:,.2f}{bal_note}",
+                    "warnings": parsed.get("warnings", []),
+                    "details": {
+                        "source_type": "Zoho",
+                        "tds_total": parsed.get("tds_total", 0.0),
+                        "balance_check_ok": parsed.get("balance_check_ok"),
+                        "balance_check_diff": parsed.get("balance_check_diff"),
+                        "doc_type_breakdown": parsed.get("doc_type_breakdown", []),
+                    },
+                }
+            )
+
         if role_norm in {"ven", "vendor"}:
             parsed = parse_vendor_file(
                 raw_bytes,
@@ -393,7 +450,7 @@ async def validate_uploaded_file(
 
     except ValueError as exc:
         msg = str(exc)
-        can_map = role_norm in {"ven", "vendor", "sap", "dyn", "dynamic", "tally"} and "Wrong file uploaded" not in msg and "is empty" not in msg
+        can_map = role_norm in {"ven", "vendor", "sap", "dyn", "dynamic", "tally", "zoho"} and "Wrong file uploaded" not in msg and "is empty" not in msg
         return JSONResponse(
             status_code=400,
             content={"valid": False, "role": role_norm, "detail": msg, "can_map": can_map},
@@ -558,6 +615,43 @@ async def inspect_any_file(
                 "warnings": parsed.get("warnings", []),
             }
 
+        if role_norm == "zoho":
+            parsed = parse_zoho_as_our_books(
+                raw_bytes,
+                fname,
+                sheet_name=sheet_name or None,
+                header_row_override=header_row,
+                column_map_override=col_map,
+                doc_type_overrides=dt_overrides,
+                sign_mode=sign_mode or "auto",
+                cn_keywords=cn_kws,
+            )
+            return {
+                "filename": parsed["filename"],
+                "role": "zoho",
+                "source_type": "Zoho",
+                "format": parsed["format"],
+                "sheets": parsed["sheets"],
+                "selected_sheet": parsed["selected_sheet"],
+                "header_row": parsed["header_row"],
+                "headers": parsed.get("headers", []),
+                "header_fingerprint": compute_header_fingerprint(parsed.get("headers", [])),
+                "matched_profile": None,
+                "column_map": parsed.get("column_map", {}),
+                "sign_mode": parsed.get("sign_mode", "our_ap"),
+                "metadata": parsed.get("metadata", {}),
+                "summary": {
+                    "count": parsed["count"],
+                    "net_total": parsed["total"],
+                    "tds_total": parsed.get("tds_total", 0.0),
+                },
+                "doc_type_breakdown": parsed.get("doc_type_breakdown", []),
+                "raw_preview": parsed.get("raw_preview", []),
+                "parsed_preview": parsed["entries"][:40],
+                "validation_errors": parsed.get("validation_errors", []),
+                "warnings": parsed.get("warnings", []),
+            }
+
         parsed = parse_vendor_file(
             raw_bytes,
             fname,
@@ -599,9 +693,10 @@ async def run_preflight_verification(
     vendor_file: UploadFile = File(...),
     sap_file: list[UploadFile] = File(default=[]),
     dynamic_file: UploadFile | None = File(None),
+    zoho_file: UploadFile | None = File(None),
     config_json: str = Form("{}"),
 ) -> dict[str, Any]:
-    """Stage-1 Semantic Preflight Verification across SAP(s)/Dynamic/Tally and Vendor before Reconcile."""
+    """Stage-1 Semantic Preflight Verification across SAP(s)/Dynamic/Tally/Zoho and Vendor before Reconcile."""
     try:
         cfg = _parse_cfg(config_json)
         sap_items = await _read_upload_items(sap_file, "SAP")
@@ -613,18 +708,25 @@ async def run_preflight_verification(
                 raise ValueError(f"Uploaded Dynamic/Tally file '{dynamic_file.filename}' is empty (0 bytes).")
             dyn_item = (d_bytes, dynamic_file.filename)
 
-        if not sap_items and dyn_item is None:
-            raise ValueError("Please upload at least one 'Our Books' file (SAP or Dynamic / Tally) along with the Vendor Statement.")
+        zoho_item = None
+        if zoho_file is not None and zoho_file.filename:
+            z_bytes = await zoho_file.read()
+            if not z_bytes or not z_bytes.strip():
+                raise ValueError(f"Uploaded Zoho file '{zoho_file.filename}' is empty (0 bytes).")
+            zoho_item = (z_bytes, zoho_file.filename)
+
+        if not sap_items and dyn_item is None and zoho_item is None:
+            raise ValueError("Please upload at least one 'Our Books' file (SAP, Dynamic / Tally, or Zoho) along with the Vendor Statement.")
 
         v_bytes = await vendor_file.read()
         if not v_bytes or not v_bytes.strip():
             raise ValueError(f"Uploaded Vendor file '{vendor_file.filename}' is empty (0 bytes).")
         ven_item = (v_bytes, vendor_file.filename or "vendor.csv")
 
-        sap_parsed, dyn_parsed, combined, vendor_parsed = await _parse_inputs_bundle(
-            sap_items, dyn_item, ven_item, cfg, strict_vendor=False
+        sap_parsed, dyn_parsed, zoho_parsed, combined, vendor_parsed = await _parse_inputs_bundle(
+            sap_items, dyn_item, ven_item, cfg, strict_vendor=False, zoho_bytes_name=zoho_item
         )
-        report = build_preflight_report(sap_parsed, dyn_parsed, combined, vendor_parsed)
+        report = build_preflight_report(sap_parsed, dyn_parsed, combined, vendor_parsed, zoho_parsed=zoho_parsed)
         report["matched_profile"] = find_matching_profile(vendor_parsed["headers"])
         return report
     except ValueError as exc:
@@ -638,9 +740,10 @@ async def run_reconciliation(
     vendor_file: UploadFile = File(...),
     sap_file: list[UploadFile] = File(default=[]),
     dynamic_file: UploadFile | None = File(None),
+    zoho_file: UploadFile | None = File(None),
     config_json: str = Form("{}"),
 ) -> dict[str, Any]:
-    """Combine SAP(s) / Dynamic / Tally, remove duplicates, verify & parse Vendor, reconcile, and stage exports."""
+    """Combine SAP(s) / Dynamic / Tally / Zoho, remove duplicates, verify & parse Vendor, reconcile, and stage exports."""
     try:
         cfg = _parse_cfg(config_json)
     except ValueError as exc:
@@ -656,18 +759,25 @@ async def run_reconciliation(
                 raise ValueError(f"Uploaded Dynamic/Tally file '{dynamic_file.filename}' is empty (0 bytes).")
             dyn_item = (d_bytes, dynamic_file.filename)
 
-        if not sap_items and dyn_item is None:
-            raise ValueError("Please upload at least one 'Our Books' file (SAP or Dynamic / Tally) along with the Vendor Statement.")
+        zoho_item = None
+        if zoho_file is not None and zoho_file.filename:
+            z_bytes = await zoho_file.read()
+            if not z_bytes or not z_bytes.strip():
+                raise ValueError(f"Uploaded Zoho file '{zoho_file.filename}' is empty (0 bytes).")
+            zoho_item = (z_bytes, zoho_file.filename)
+
+        if not sap_items and dyn_item is None and zoho_item is None:
+            raise ValueError("Please upload at least one 'Our Books' file (SAP, Dynamic / Tally, or Zoho) along with the Vendor Statement.")
 
         v_bytes = await vendor_file.read()
         if not v_bytes or not v_bytes.strip():
             raise ValueError(f"Uploaded Vendor file '{vendor_file.filename}' is empty (0 bytes).")
         ven_item = (v_bytes, vendor_file.filename or "vendor.csv")
 
-        sap_parsed, dyn_parsed, combined, vendor_parsed = await _parse_inputs_bundle(
-            sap_items, dyn_item, ven_item, cfg, strict_vendor=True
+        sap_parsed, dyn_parsed, zoho_parsed, combined, vendor_parsed = await _parse_inputs_bundle(
+            sap_items, dyn_item, ven_item, cfg, strict_vendor=True, zoho_bytes_name=zoho_item
         )
-        preflight = build_preflight_report(sap_parsed, dyn_parsed, combined, vendor_parsed)
+        preflight = build_preflight_report(sap_parsed, dyn_parsed, combined, vendor_parsed, zoho_parsed=zoho_parsed)
         if not preflight["ready_to_reconcile"]:
             raise ValueError(" ; ".join(preflight["blocking_issues"]))
 
@@ -738,6 +848,16 @@ async def run_reconciliation(
                 "warnings": dyn_parsed.get("warnings", []),
             }
             if dyn_parsed
+            else None,
+            "zoho_info": {
+                "filename": zoho_parsed["filename"],
+                "sheets": zoho_parsed["sheets"],
+                "selected_sheet": zoho_parsed["selected_sheet"],
+                "header_row": zoho_parsed["header_row"],
+                "tds_total": zoho_parsed.get("tds_total", 0.0),
+                "warnings": zoho_parsed.get("warnings", []),
+            }
+            if zoho_parsed
             else None,
             "vendor_info": {
                 "filename": vendor_parsed["filename"],

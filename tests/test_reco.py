@@ -1147,12 +1147,90 @@ class TestVendorRecoFormats(unittest.TestCase):
         rs = build_reco_statement(our, ven)
         self.assertEqual(rs["variance_check"], 0.0)
 
-        # Verify dedicated Zoho HOABL UI upload slot exists in static/index.html
+        # Verify dedicated Zoho UI upload slot exists in static/index.html without HOABL branding
         with open("static/index.html", "r", encoding="utf-8") as fh:
             html = fh.read()
         self.assertIn('id="dzZoho"', html)
         self.assertIn('id="fileZoho"', html)
         self.assertIn('setupDropzone("zoho")', html)
+        self.assertIn("Your Books &bull; Zoho", html)
+        self.assertNotIn("hoabl", html.lower())
+
+    def test_zoho_as_our_books_and_customer_ledger_as_vendor_api(self):
+        client = TestClient(app)
+
+        zoho_our_xlsx = _to_xlsx_bytes(
+            {
+                "Statement": [
+                    ["Vendor Statement", None, None, None, None, None],
+                    ["Date", "Transactions", "Details", "Amount", "Payments", "Balance"],
+                    ["28/06/2024", "Bill", "PO-00344<div>PSI-04-2425-0029 - due on 28/06/2024</div>\n", 1816976, None, 1816976],
+                    ["28/06/2024", "Tax Withheld", "Bill Number - PSI-04-2425-0029", None, 36340, 1780636],
+                    ["08/10/2024", "Payment Made", "VPY-01623\n₹17,80,636.00 for payment of PSI-04-2425-0029", None, 1780636, 0],
+                    ["20/02/2025", "Bill", "PSI-02-2425-0999 - due on 20/02/2025\n", 100000, None, 100000],
+                ]
+            }
+        )
+        cust_ledger_xlsx = _to_xlsx_bytes(
+            {
+                "Customer Ledger": [
+                    ["Posting Date", "Document Date", "Document Type", "Document No.", "Customer No.", "Customer Name", "Description", "Original Amount", "Amount", "Remaining Amount"],
+                    ["28-06-24", "28-06-24", "Invoice", "PSI-04-2425-0029", "C00122", "Customer A", "Invoice SI-04-0029", 1816976, 1816976, 0],
+                    ["08-10-24", "08-10-24", "Payment", "VPY-01623", "C00122", "Customer A", "Payment against PSI-04-2425-0029", -1780636, -1780636, 0],
+                    ["21-02-25", "21-02-25", "Invoice", "PSI-02-2425-0888", "C00122", "Customer A", "Extra vendor invoice", 50000, 50000, 50000],
+                ]
+            }
+        )
+
+        # Validate Zoho in Our Books role and Customer Ledger in Vendor role
+        r_zoho = client.post(
+            "/api/validate-file",
+            data={"role": "zoho", "config_json": "{}"},
+            files=[("file", ("zoho_books.xlsx", zoho_our_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))],
+        )
+        self.assertEqual(r_zoho.status_code, 200, r_zoho.text)
+        self.assertTrue(r_zoho.json()["valid"])
+        self.assertEqual(r_zoho.json()["role"], "zoho")
+
+        r_ven = client.post(
+            "/api/validate-file",
+            data={"role": "vendor", "config_json": "{}"},
+            files=[("file", ("vendor_customer_ledger.xlsx", cust_ledger_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))],
+        )
+        self.assertEqual(r_ven.status_code, 200, r_ven.text)
+        self.assertTrue(r_ven.json()["valid"])
+        self.assertEqual(r_ven.json()["role"], "vendor")
+
+        # Preflight and Reconcile with zoho_file as Our Books and vendor_file as Party Books
+        r_pf = client.post(
+            "/api/preflight",
+            data={"config_json": "{}"},
+            files={
+                "zoho_file": ("zoho_books.xlsx", zoho_our_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+                "vendor_file": ("vendor_customer_ledger.xlsx", cust_ledger_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            },
+        )
+        self.assertEqual(r_pf.status_code, 200, r_pf.text)
+        pf = r_pf.json()
+        self.assertTrue(pf["ready_to_reconcile"])
+        self.assertTrue(pf["zoho_check"]["present"])
+        self.assertEqual(pf["zoho_check"]["count"], 4)
+
+        r_rec = client.post(
+            "/api/reconcile",
+            data={"config_json": "{}"},
+            files={
+                "zoho_file": ("zoho_books.xlsx", zoho_our_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+                "vendor_file": ("vendor_customer_ledger.xlsx", cust_ledger_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            },
+        )
+        self.assertEqual(r_rec.status_code, 200, r_rec.text)
+        rec = r_rec.json()
+        self.assertEqual(rec["reco_summary"]["unexplained_variance"], 0.0)
+        self.assertEqual(rec["reco_sheet"]["variance_check"], 0.0)
+        self.assertTrue(all(e["source"] == "Zoho" for e in rec["combined_entries"]))
+        self.assertEqual(rec["reco_summary"]["status_counts"].get("Only in Our Books"), 1)
+        self.assertEqual(rec["reco_summary"]["status_counts"].get("Only in Vendor Books"), 1)
 
 
 if __name__ == "__main__":
