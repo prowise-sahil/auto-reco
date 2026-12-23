@@ -1789,9 +1789,15 @@
         fd.append("config_json", JSON.stringify(buildConfig()));
 
         const res = await fetch("/api/validate-file", { method: "POST", body: fd });
-        const info = await res.json();
+        const rawText = await res.text();
+        let info = {};
+        try {
+          info = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          info = { detail: `Server returned HTTP ${res.status} (non-JSON response).` };
+        }
         if (!res.ok || !info.valid) {
-          const detail = info.detail || "File failed essential validation.";
+          const detail = info.detail || `File validation failed (HTTP ${res.status}).`;
           state.validity[key] = false;
           setSlotState(key, "err", "Invalid File", escHtml(detail));
           showError(detail);

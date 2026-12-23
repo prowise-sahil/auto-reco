@@ -401,10 +401,7 @@ def _load_xlsx_grid_fast(
         with zf.open(chosen_path) as f:
             for _, row_el in etree.iterparse(f, events=("end",), tag="{*}row"):
                 r_idx_str = row_el.attrib.get("r")
-                if r_idx_str and r_idx_str.isdigit():
-                    target_r = int(r_idx_str) - 1
-                    while len(grid) < target_r:
-                        grid.append([])
+                target_r = (int(r_idx_str) - 1) if (r_idx_str and r_idx_str.isdigit()) else len(grid)
 
                 row_vals: list[str] = []
                 next_col = 0
@@ -454,7 +451,10 @@ def _load_xlsx_grid_fast(
                             else:
                                 val_str = raw_num
                     row_vals[col_idx] = val_str
-                grid.append(row_vals)
+                if any(v.strip() for v in row_vals):
+                    while len(grid) < target_r:
+                        grid.append([])
+                    grid.append(row_vals)
                 row_el.clear()
 
     return grid, sheet_names, chosen
@@ -567,11 +567,14 @@ def load_raw_grid(
 
 
 def pad_grid(grid: list[list[str]]) -> list[list[str]]:
-    """Pad all rows to uniform width and strip trailing completely empty rows."""
+    """Strip trailing completely empty rows and pad remaining rows to uniform width."""
     if not grid:
         return []
-    max_cols = max((len(r) for r in grid), default=0)
-    padded = [r + [""] * (max_cols - len(r)) for r in grid]
-    while padded and not any(c.strip() for c in padded[-1]):
-        padded.pop()
-    return padded
+    end_idx = len(grid)
+    while end_idx > 0 and not any(c.strip() for c in grid[end_idx - 1]):
+        end_idx -= 1
+    if end_idx == 0:
+        return []
+    trimmed = grid[:end_idx]
+    max_cols = max((len(r) for r in trimmed), default=0)
+    return [r + [""] * (max_cols - len(r)) for r in trimmed]
