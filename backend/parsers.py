@@ -802,7 +802,7 @@ def parse_dynamic_file(
         hdr_idx = _detect_header_row(
             grid,
             [
-                ["document no", "doc no"],
+                ["document no", "doc no", "invoice no", "invoice number"],
                 ["external document no", "external doc no", "ext doc no"],
                 ["document type", "doc type"],
                 ["posting date"],
@@ -815,7 +815,7 @@ def parse_dynamic_file(
     col_post_dt = _find_col(headers, ["Posting Date", "Post Date"])
     col_doc_dt = _find_col(headers, ["Document Date", "Doc Date"])
     col_doc_type = _find_col(headers, ["Document Type", "Doc Type"])
-    col_doc_no = _find_col(headers, ["Document No.", "Document No", "Document Number", "Doc No"])
+    col_doc_no = _find_col(headers, ["Document No.", "Document No", "Document Number", "Doc No", "Invoice No.", "Invoice No", "Invoice Number"])
     col_ext_ref = _find_col(
         headers, ["External Document No.", "External Document No", "External Doc No", "Reference"]
     )
@@ -863,6 +863,7 @@ def parse_dynamic_file(
         ("vch type" in hdr_norm or "particulars" in hdr_norm)
         and ("debit" in hdr_norm or "credit" in hdr_norm)
         and "document no" not in hdr_norm
+        and not ("customer no" in hdr_norm and "original amount" in hdr_norm)
     ):
         raise ValueError(
             f"Wrong file uploaded for Dynamic ('{filename}'): this looks like a Vendor Statement / Tally ledger. "
@@ -1238,6 +1239,7 @@ def parse_dynamic_or_tally_file(
             and ("debit" in hdr_norm or "credit" in hdr_norm or "vch no" in hdr_norm)
             and "external document no" not in hdr_norm
             and "document no" not in hdr_norm
+        and not ("customer no" in hdr_norm and "original amount" in hdr_norm)
         )
         if looks_like_tally:
             return parse_our_tally_file(
